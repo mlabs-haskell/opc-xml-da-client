@@ -10,12 +10,12 @@ import Test.QuickCheck
 import Test.QuickCheck.Instances ()
 import Test.Tasty
 import Test.Tasty.QuickCheck
-import qualified Text.Builder as Tb
+import qualified TextBuilder as Tb
 
 tests =
   [ testProperty "Rendered date parses into the same value" $ do
       _date <- Date <$> Gens.day <*> Gens.maybeOf Gens.timeZone
-      let _rendering = Tb.run $ Rendering.date _date
+      let _rendering = Tb.toText $ Rendering.date _date
           _parsingResult = At.parseOnly Attoparsec.date _rendering
        in return $ Right _date === _parsingResult
   ]

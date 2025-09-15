@@ -11,6 +11,7 @@ module OpcXmlDaClient.Protocol.XmlConstruction
 where
 
 import qualified Data.ByteString.Base64 as Base64
+import Data.Base64.Types (extractBase64)
 import qualified Data.Vector.Generic as Gv
 import OpcXmlDaClient.Base.Prelude hiding (Read, read)
 import qualified OpcXmlDaClient.Protocol.Namespaces as Ns
@@ -18,7 +19,7 @@ import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.XmlBuilder as X
 import qualified OpcXmlDaClient.XmlSchemaValues.Rendering as XmlSchemaValuesRendering
 import OpcXmlDaClient.XmlSchemaValues.Types
-import qualified Text.Builder as Tb
+import qualified TextBuilder as Tb
 
 -- * Documents
 
@@ -452,19 +453,19 @@ unsignedByteContent :: Word8 -> X.Content
 unsignedByteContent = shownContent
 
 base64BinaryContent :: ByteString -> X.Content
-base64BinaryContent = X.textContent . Base64.encodeBase64
+base64BinaryContent = X.textContent . extractBase64 . Base64.encodeBase64
 
 dateTimeContent :: UTCTime -> X.Content
-dateTimeContent = X.textContent . Tb.run . XmlSchemaValuesRendering.dateTime
+dateTimeContent = X.textContent . Tb.toText . XmlSchemaValuesRendering.dateTime
 
 timeContent :: Time -> X.Content
-timeContent = X.textContent . Tb.run . XmlSchemaValuesRendering.time
+timeContent = X.textContent . Tb.toText . XmlSchemaValuesRendering.time
 
 dateContent :: Date -> X.Content
-dateContent = X.textContent . Tb.run . XmlSchemaValuesRendering.date
+dateContent = X.textContent . Tb.toText . XmlSchemaValuesRendering.date
 
 durationContent :: Duration -> X.Content
-durationContent = X.textContent . Tb.run . XmlSchemaValuesRendering.duration
+durationContent = X.textContent . Tb.toText . XmlSchemaValuesRendering.duration
 
 qNameContent :: QName -> X.Content
 qNameContent = X.qNameContent . qNameQName

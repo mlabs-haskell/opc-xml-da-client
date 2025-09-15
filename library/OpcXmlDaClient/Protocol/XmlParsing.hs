@@ -481,7 +481,7 @@ unsignedByteContent = attoparsedContent $ AttoparsecData.lenientParser
 -- |
 -- A sequence of 8-bit values represented in XML with Base-64 Encoding.
 base64BinaryContent :: Content ByteString
-base64BinaryContent = refinedContent $ Base64.decodeBase64 . TextEncoding.encodeUtf8
+base64BinaryContent = refinedContent $ Base64.decodeBase64Untyped . TextEncoding.encodeUtf8
 
 -- |
 -- A specific instance in time.
