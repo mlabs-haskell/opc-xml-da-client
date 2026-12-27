@@ -146,5 +146,6 @@ instance Show Error where
     ParsingError a -> showString "Parsing error: " $ Text.unpack a
     SoapError a ->
       "SOAP fault response with code: " <> show (#code a) <> ". "
+        <> (if null (#subcodes a) then "" else "Subcodes: " <> show (toList (#subcodes a)) <> ". ")
         <> "Reason: "
         <> Text.unpack (#reason a)
