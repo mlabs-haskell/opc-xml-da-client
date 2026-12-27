@@ -2,6 +2,7 @@ module OpcXmlDaClient.TestSuites.SoapFault (tests) where
 
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import qualified OpcXmlDaClient
 import OpcXmlDaClient.Base.Prelude
 import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.Protocol.XmlParsing as XmlParsing
@@ -311,6 +312,15 @@ tests =
         testCase "Comment inside of the SOAP 1.1 code and reason" $
           assertFault (#std SenderStdSoapFaultCode) "Bad request" $
             soap11Fault "<faultcode><!-- c -->soap:<!-- c -->Client</faultcode><faultstring><!-- c -->Bad <!-- c -->request</faultstring>"
+      ],
+    testGroup
+      "Rendering"
+      [ testCase "Error mentions the subcodes" $ do
+          let render = fmap (showText . OpcXmlDaClient.SoapError) . expectFault
+          withSubcode <- render (conformantOpcFault "E_NOSUBSCRIPTION")
+          assertBool (Text.unpack withSubcode) (Text.isInfixOf "E_NOSUBSCRIPTION" withSubcode)
+          withoutSubcode <- render plain12Sender
+          assertEqual "" "SOAP fault response with code: StdSoapFaultCode SenderStdSoapFaultCode. Reason: Bad request" withoutSubcode
       ]
   ]
 
