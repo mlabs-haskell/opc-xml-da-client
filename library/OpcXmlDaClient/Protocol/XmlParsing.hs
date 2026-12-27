@@ -6,6 +6,7 @@ import qualified Data.ByteString.Base64 as Base64
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import qualified Data.Vector as Vector
 import OpcXmlDaClient.Base.Prelude hiding (Read)
 import qualified OpcXmlDaClient.Base.Vector as VectorUtil
 import qualified OpcXmlDaClient.Protocol.Namespaces as Ns
@@ -20,61 +21,13 @@ import XmlParser
 opcResponse :: Text -> Element a -> Element (Either SoapFault a)
 opcResponse opcElementName opcElementParser = do
   elementNameIsOneOf [(Just Ns.soapEnv2, "Envelope"), (Just Ns.soapEnv, "Envelope")]
-  childrenByName $ bySoapEnvName "Body" $ childrenByName body
-  where
-    body =
-      Left <$> soapFault <|> Right <$> opcContent
-      where
-        soapFault = bySoapEnvName "Fault" $ childrenByName $ soapV1P2 <|> soapV1P1
-          where
-            soapV1P2 = do
-              _code <- bySoapEnvName "Code" $
-                childrenByName $
-                  bySoapEnvName "Value" $
-                    children $
-                      contentNode $
-                        do
-                          qName <- adaptedQNameContent
-                          case qName of
-                            NamespacedQName ns name ->
-                              if ns == Ns.soapEnv
-                                then fmap StdSoapFaultCode $ case name of
-                                  "VersionMismatch" -> return $ #versionMismatch
-                                  "MustUnderstand" -> return $ #mustUnderstand
-                                  "DataEncodingUnknown" -> return $ #dataEncodingUnknown
-                                  "Sender" -> return $ #sender
-                                  "Receiver" -> return $ #receiver
-                                  _ -> fail ("Unexpected code: " <> show name)
-                                else return $ #custom $ NamespacedQName ns name
-                            _ -> return $ #custom $ qName
-              -- FIXME: We take the first reason here,
-              -- but the result really can be a map indexed by language
-              _reason <- orEmpty $ bySoapEnvName "Reason" $ childrenByName $ orEmpty $ bySoapEnvName "Text" $ children $ contentNode $ textContent
-              return $ SoapFault _code _reason
-            soapV1P1 = do
-              _code <- byName Nothing "faultcode" $
-                children $
-                  contentNode $
-                    do
-                      qName <- adaptedQNameContent
-                      case qName of
-                        NamespacedQName ns name ->
-                          if ns == Ns.soapEnv2
-                            then fmap StdSoapFaultCode $ case name of
-                              "VersionMismatch" -> return $ #versionMismatch
-                              "MustUnderstand" -> return $ #mustUnderstand
-                              "Client" -> return $ #sender
-                              "Server" -> return $ #receiver
-                              _ -> fail ("Unexpected code: " <> show name)
-                            else return $ #custom $ NamespacedQName ns name
-                        _ -> return $ #custom $ qName
-              -- FIXME: We take the first reason here,
-              -- but the result really can be a map indexed by language
-              _reason <- orEmpty $ byName Nothing "faultstring" $ children $ contentNode $ fmap Text.strip $ textContent
-              return $ SoapFault _code _reason
-            orEmpty _p = _p <|> pure mempty
-        opcContent =
-          byName (Just Ns.opc) opcElementName opcElementParser
+  _scope <- extendedNamespaceScope emptyNamespaceScope
+  childrenByName $
+    bySoapEnvName "Body" $ do
+      _scope <- extendedNamespaceScope _scope
+      childrenByName $
+        Left <$> bySoapEnvName "Fault" (soapFault _scope)
+          <|> Right <$> byName (Just Ns.opc) opcElementName opcElementParser
 
 getStatusResponse :: Element (Either SoapFault GetStatusResponse)
 getStatusResponse =
@@ -158,6 +111,140 @@ getPropertiesResponse =
       _propertiesList <- VectorUtil.many $ byName (Just Ns.opc) "PropertyLists" $ propertyReplyList
       _errors <- VectorUtil.many $ byName (Just Ns.opc) "Errors" $ opcError
       return $ GetPropertiesResponse _getPropertiesResult _propertiesList _errors
+
+-- * SOAP faults
+
+-- |
+-- Fault of either SOAP version.
+--
+-- Only the top-level code is required and has to be well-formed.
+-- Everything else is optional and never makes the parser fail,
+-- so that a sloppy server does not cost the user the whole fault.
+--
+-- A code without a prefix belongs to the default namespace, if there is one in scope:
+-- @E_NOSUBSCRIPTION@ is 'UnnamespacedQName' only without it and 'NamespacedQName' otherwise.
+soapFault :: NamespaceScope -> Element SoapFault
+soapFault _outerScope = do
+  _scope <- extendedNamespaceScope _outerScope
+  childrenByName $ soapV1P2Fault _scope <|> soapV1P1Fault _outerScope _scope
+
+-- |
+-- Reference: <https://www.w3.org/TR/soap12-part1/#soapfault>.
+soapV1P2Fault :: NamespaceScope -> ByName Element SoapFault
+soapV1P2Fault _scope = do
+  (_code, _subcodes) <- bySoapEnvName "Code" $ do
+    _scope <- extendedNamespaceScope _scope
+    childrenByName $ do
+      _code <- bySoapEnvName "Value" $ soapV1P2FaultCode <$> qNameElement _scope
+      _subcodes <- soapFaultSubcodes _scope
+      return (_code, _subcodes)
+  _reasons <-
+    bySoapEnvName "Reason" (childrenByName (VectorUtil.many (bySoapEnvName "Text" (soapFaultReason id))))
+      <|> pure mempty
+  _node <- optional $ bySoapEnvName "Node" $ Text.strip <$> characterData
+  _role <- optional $ bySoapEnvName "Role" $ Text.strip <$> characterData
+  _detail <- optional $ bySoapEnvName "Detail" astElement
+  return $ SoapFault _code (firstReasonText _reasons) (fromList _subcodes) _reasons _node _role _detail
+
+-- |
+-- Reference: <https://www.w3.org/TR/2000/NOTE-SOAP-20000508/#_Toc478383507>.
+--
+-- Takes the scope of the parent of the Fault element and the scope of the element itself.
+soapV1P1Fault :: NamespaceScope -> NamespaceScope -> ByName Element SoapFault
+soapV1P1Fault _outerScope _scope = do
+  (_code, _subcodes) <- byFaultChildName "faultcode" $ soapV1P1FaultCode <$> qNameElement _scope
+  _reasons <- fmap pure (byFaultChildName "faultstring" (soapFaultReason Text.strip)) <|> pure mempty
+  _role <- optional $ byFaultChildName "faultactor" $ Text.strip <$> characterData
+  _detail <- optional $ byFaultChildName "detail" astElement
+  return $ SoapFault _code (firstReasonText _reasons) (fromList _subcodes) _reasons Nothing _role _detail
+  where
+    -- SOAP 1.1 leaves these elements unqualified,
+    -- but \"xml-parser\" reports an unqualified child as belonging to
+    -- the default namespace, which is in scope outside of Fault,
+    -- even if that is undeclared with @xmlns=""@ on Fault or on the child.
+    -- Besides that we tolerate them being in the default namespace declared on Fault or
+    -- in the envelope namespace.
+    byFaultChildName :: Text -> Element a -> ByName Element a
+    byFaultChildName _name _parser =
+      byName Nothing _name _parser
+        <|> byName (declaredDefaultNamespace _outerScope) _name _parser
+        <|> byName (declaredDefaultNamespace _scope) _name _parser
+        <|> bySoapEnvName _name _parser
+
+-- |
+-- Subcodes in the order of nesting, starting from the outermost.
+--
+-- Subcodes, which have no value, are skipped.
+-- A value, which is not a resolvable QName, is preserved verbatim as an unnamespaced name.
+soapFaultSubcodes :: NamespaceScope -> ByName Element [QName]
+soapFaultSubcodes _scope =
+  bySoapEnvName "Subcode" subcode <|> pure []
+  where
+    subcode = do
+      _scope <- extendedNamespaceScope _scope
+      childrenByName $ do
+        _value <- optional $ bySoapEnvName "Value" $ subcodeValue _scope
+        _subcodes <- soapFaultSubcodes _scope
+        return $ maybe id (:) (join _value) _subcodes
+    subcodeValue _scope = do
+      _scope <- extendedNamespaceScope _scope
+      _text <- Text.strip . nodesQNameText <$> childNodes
+      return $
+        if Text.null _text
+          then Nothing
+          else Just $ either (const (UnnamespacedQName _text)) id $ resolvedQName _scope _text
+
+soapFaultReason :: (Text -> Text) -> Element SoapFaultReason
+soapFaultReason _textMapper = do
+  _lang <- attributesByName $ optional $ byName (Just Ns.xml) "lang" textContent
+  _text <- _textMapper <$> characterData
+  return $ SoapFaultReason _lang _text
+
+firstReasonText :: Vector SoapFaultReason -> Text
+firstReasonText =
+  maybe mempty #text . (Vector.!? 0)
+
+-- |
+-- Codes besides the standard ones are not allowed by SOAP 1.2,
+-- but there are servers, which put their own codes here instead of a subcode.
+soapV1P2FaultCode :: QName -> SoapFaultCode
+soapV1P2FaultCode = \case
+  NamespacedQName ns name
+    | ns == Ns.soapEnv,
+      Just code <- standardCode name ->
+      StdSoapFaultCode code
+  qName -> CustomSoapFaultCode qName
+  where
+    standardCode = \case
+      "VersionMismatch" -> Just #versionMismatch
+      "MustUnderstand" -> Just #mustUnderstand
+      "DataEncodingUnknown" -> Just #dataEncodingUnknown
+      "Sender" -> Just #sender
+      "Receiver" -> Just #receiver
+      _ -> Nothing
+
+-- |
+-- Code and subcodes of a SOAP 1.1 fault.
+--
+-- SOAP 1.1 has no subcodes. Instead it lets the standard codes be refined
+-- using the dot-notation: @Client.Authentication@.
+-- We interpret the part before the first dot as the code and
+-- each of the following parts as a subcode in the same namespace.
+soapV1P1FaultCode :: QName -> (SoapFaultCode, [QName])
+soapV1P1FaultCode = \case
+  NamespacedQName ns name
+    | ns == Ns.soapEnv2,
+      baseName : refinements <- Text.splitOn "." name,
+      Just code <- standardCode baseName ->
+      (StdSoapFaultCode code, NamespacedQName ns <$> filter (not . Text.null) refinements)
+  qName -> (CustomSoapFaultCode qName, [])
+  where
+    standardCode = \case
+      "VersionMismatch" -> Just #versionMismatch
+      "MustUnderstand" -> Just #mustUnderstand
+      "Client" -> Just #sender
+      "Server" -> Just #receiver
+      _ -> Nothing
 
 -- * Details
 
