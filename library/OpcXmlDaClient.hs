@@ -44,36 +44,46 @@ import qualified XmlParser
 type Op i o = Hc.Manager -> RequestTimeout -> Uri -> i -> IO (Either Error o)
 
 getStatus :: Op GetStatus GetStatusResponse
-getStatus = encDecOp XmlConstruction.getStatus XmlParsing.getStatusResponse
+getStatus = encDecOp "GetStatus" XmlConstruction.getStatus XmlParsing.getStatusResponse
 
 read :: Op Read ReadResponse
-read = encDecOp XmlConstruction.read XmlParsing.readResponse
+read = encDecOp "Read" XmlConstruction.read XmlParsing.readResponse
 
 write :: Op Write WriteResponse
-write = encDecOp XmlConstruction.write XmlParsing.writeResponse
+write = encDecOp "Write" XmlConstruction.write XmlParsing.writeResponse
 
 subscribe :: Op Subscribe SubscribeResponse
-subscribe = encDecOp XmlConstruction.subscribe XmlParsing.subscribeResponse
+subscribe = encDecOp "Subscribe" XmlConstruction.subscribe XmlParsing.subscribeResponse
 
 subscriptionPolledRefresh :: Op SubscriptionPolledRefresh SubscriptionPolledRefreshResponse
-subscriptionPolledRefresh = encDecOp XmlConstruction.subscriptionPolledRefresh XmlParsing.subscriptionPolledRefreshResponse
+subscriptionPolledRefresh = encDecOp "SubscriptionPolledRefresh" XmlConstruction.subscriptionPolledRefresh XmlParsing.subscriptionPolledRefreshResponse
 
 subscriptionCancel :: Op SubscriptionCancel SubscriptionCancelResponse
-subscriptionCancel = encDecOp XmlConstruction.subscriptionCancel XmlParsing.subscriptionCancelResponse
+subscriptionCancel = encDecOp "SubscriptionCancel" XmlConstruction.subscriptionCancel XmlParsing.subscriptionCancelResponse
 
 browse :: Op Browse BrowseResponse
-browse = encDecOp XmlConstruction.browse XmlParsing.browseResponse
+browse = encDecOp "Browse" XmlConstruction.browse XmlParsing.browseResponse
 
 getProperties :: Op GetProperties GetPropertiesResponse
-getProperties = encDecOp XmlConstruction.getProperties XmlParsing.getPropertiesResponse
+getProperties = encDecOp "GetProperties" XmlConstruction.getProperties XmlParsing.getPropertiesResponse
 
-encDecOp :: (i -> ByteString) -> XmlParser.Element (Either SoapFault o) -> Op i o
-encDecOp encode decode manager (RequestTimeout timeout) (Uri request) input = do
+-- |
+-- Execute an operation over the SOAP 1.2 HTTP binding.
+-- The operation name is the last segment of its action URI,
+-- as given by the @soapAction@ values of the OPC XML-DA 1.0 WSDL.
+encDecOp :: ByteString -> (i -> ByteString) -> XmlParser.Element (Either SoapFault o) -> Op i o
+encDecOp operation encode decode manager (RequestTimeout timeout) (Uri request) input = do
   let encodedInput = encode input
+      -- SOAP 1.2 carries the action in a media type parameter (RFC 3902),
+      -- not in the SOAPAction header of SOAP 1.1.
+      contentType =
+        "application/soap+xml; charset=utf-8; action=\"http://opcfoundation.org/webservices/XMLDA/1.0/"
+          <> operation
+          <> "\""
   request
     { Hc.method = "POST",
       Hc.requestHeaders =
-        [ ("Content-Type", "application/soap+xml; charset=utf-8")
+        [ ("Content-Type", contentType)
         ],
       Hc.requestBody = Hc.RequestBodyBS encodedInput,
       Hc.responseTimeout = Hc.responseTimeoutMicro (timeout * 1000)
