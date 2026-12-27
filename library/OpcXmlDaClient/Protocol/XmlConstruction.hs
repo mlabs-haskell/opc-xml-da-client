@@ -228,7 +228,7 @@ valueElement elementName x =
           Just x ->
             X.elementNode $ valueElement "anyType" x
           Nothing ->
-            X.elementNode $ X.element (opcQName "anyType") [(xsiQName "isNil", "true")] []
+            X.elementNode $ X.element (opcQName "anyType") [(xsiQName "nil", "true")] []
     OpcQualityValue x ->
       X.element
         (opcQName elementName)
