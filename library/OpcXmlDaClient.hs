@@ -26,7 +26,9 @@ module OpcXmlDaClient
 where
 
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 import qualified Network.HTTP.Client as Hc
+import qualified Network.HTTP.Types as Http
 import OpcXmlDaClient.Base.Prelude hiding (Read, read)
 import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.Protocol.XmlConstruction as XmlConstruction
@@ -103,7 +105,18 @@ encDecOp operation encode decode manager (RequestTimeout timeout) (Uri request) 
             Right res -> case res of
               Right res -> Right res
               Left err -> Left $ SoapError err
-            Left err -> Left $ ParsingError err
+            -- The status is consulted only when there is no envelope to report:
+            -- faults come with statuses like 400 and 500.
+            Left err ->
+              let status = Hc.responseStatus response
+               in Left $
+                    if Http.statusIsSuccessful status
+                      then ParsingError err
+                      else
+                        HttpStatusError
+                          (Http.statusCode status)
+                          (TextEncoding.decodeLatin1 (Http.statusMessage status))
+                          err
 
 -- * Helper types
 
@@ -137,15 +150,32 @@ millisecondsRequestTimeout x =
 -- |
 -- Error during the execution of an operation.
 data Error
-  = HttpError Hc.HttpExceptionContent
-  | IoError IOException
-  | ParsingError Text
-  | SoapError SoapFault
+  = -- | The HTTP exchange failed, as reported by http-client, e.g.:
+    -- the connection failed, the request timed out or
+    -- there were too many redirects.
+    -- Some of these failures occur after responses have been received.
+    -- Their status is not reported as 'HttpStatusError'.
+    HttpError Hc.HttpExceptionContent
+  | -- | An 'IOException' was thrown during the HTTP exchange.
+    IoError IOException
+  | -- | The response has a successful (2xx) status,
+    -- but its body could not be parsed as the expected SOAP envelope.
+    -- Carries the description of the parsing failure.
+    ParsingError Text
+  | -- | The response has a status other than 2xx
+    -- and its body could not be parsed as the expected SOAP envelope,
+    -- e.g., it is empty or an HTML error page.
+    -- Carries the status code, the status message
+    -- and the description of the parsing failure.
+    HttpStatusError Int Text Text
+  | -- | The server responded with a SOAP fault, whatever the HTTP status.
+    SoapError SoapFault
 
 instance Eq Error where
   (HttpError _) == (HttpError _) = False -- NOTE: HttpEcxceptionContent has not EQ instance
   (IoError a) == (IoError b) = a == b
   (ParsingError a) == (ParsingError b) = a == b
+  (HttpStatusError a b c) == (HttpStatusError d e f) = a == d && b == e && c == f
   (SoapError a) == (SoapError b) = a == b
   (==) _ _ = False
 
@@ -154,6 +184,10 @@ instance Show Error where
     HttpError a -> showString "HTTP error: " $ show a
     IoError a -> showString "IO error: " $ show a
     ParsingError a -> showString "Parsing error: " $ Text.unpack a
+    HttpStatusError code message parsingError ->
+      "HTTP status error: " <> show code <> " " <> Text.unpack message <> ". "
+        <> "Parsing error: "
+        <> Text.unpack parsingError
     SoapError a ->
       "SOAP fault response with code: " <> show (#code a) <> ". "
         <> "Reason: "
