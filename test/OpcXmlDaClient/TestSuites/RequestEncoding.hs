@@ -31,6 +31,7 @@ tests =
     testGroup "Test helpers" helperTests,
     testGroup "Escaping and white space" whitespaceTests,
     testGroup "Lexical forms" lexicalTests,
+    testGroup "Null array elements" nilTests,
     testGroup "Round trips through the library's parser" roundTripTests
   ]
 
@@ -524,6 +525,31 @@ customChild :: ByteString -> IO Elem
 customChild bytes = do
   root <- parseStrict bytes
   path (itemsPath <> [opc "Items", opc "Value", (Just "urn:custom", "child")]) root
+
+-- * Null array elements
+
+nilArray :: Value
+nilArray = ArrayOfAnyTypeValue (V.fromList [Just (IntValue 1), Nothing])
+
+nilTests :: [TestTree]
+nilTests =
+  [ testCase "a null array element carries xsi:nil=\"true\"" $ do
+      x <- valueElem nilArray
+      case elemChildren x of
+        [_, nil] -> do
+          elemName nil @?= opc "anyType"
+          unless (lookup (xsi "nil") (elemAttrs nil) == Just "true") $
+            assertFailure ("attributes of the null element: " <> show (elemAttrs nil) <> "; bytes: " <> show (writeBytes [nilArray]))
+        other -> assertFailure (show other),
+    testCase "library parser reads back a null array element" $
+      roundTrip nilArray,
+    testCase "library parser reads back null elements at any position and depth" $
+      roundTrip . ArrayOfAnyTypeValue . V.fromList $
+        [ Nothing,
+          Just (ArrayOfAnyTypeValue (V.fromList [Nothing, Just (StringValue "a")])),
+          Nothing
+        ]
+  ]
 
 -- * Lexical forms
 
