@@ -8,8 +8,10 @@
 -- those checks are implemented here.
 module OpcXmlDaClient.TestSuites.RequestEncoding (tests) where
 
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as Lbs
 import qualified Data.Map.Strict as Map
+import qualified Data.Scientific as Scientific
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Vector as V
@@ -20,8 +22,10 @@ import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.Protocol.XmlConstruction as Construction
 import qualified OpcXmlDaClient.Protocol.XmlParsing as XmlParsing
 import OpcXmlDaClient.XmlSchemaValues.Types
+import Test.QuickCheck (arbitrary, choose, counterexample, forAll, ioProperty)
 import Test.Tasty
 import Test.Tasty.HUnit
+import Test.Tasty.QuickCheck (testProperty)
 import qualified Text.XML as Xml
 import qualified XmlParser as Xp
 
@@ -620,16 +624,76 @@ lexical label v valid =
 
 lexicalTests :: [TestTree]
 lexicalTests =
-  [ lexical "decimal 12.5 is a valid xsd:decimal" (DecimalValue 12.5) isXsdDecimal,
+  [ lexical "decimal 0.05 is a valid xsd:decimal" (DecimalValue 0.05) isXsdDecimal,
+    lexical "decimal 12345678 is a valid xsd:decimal" (DecimalValue 12345678) isXsdDecimal,
+    lexical "decimal 12.5 is a valid xsd:decimal" (DecimalValue 12.5) isXsdDecimal,
+    lexical "double +infinity is INF" (DoubleValue (1 / 0)) (== "INF"),
+    lexical "double -infinity is -INF" (DoubleValue (-1 / 0)) (== "-INF"),
     lexical "double NaN is NaN" (DoubleValue (0 / 0)) (== "NaN"),
     lexical "double 0.05 is a valid xsd:double" (DoubleValue 0.05) isXsdDouble,
     lexical "double 1.0e300 is a valid xsd:double" (DoubleValue 1.0e300) isXsdDouble,
+    lexical "float +infinity is INF" (FloatValue (1 / 0)) (== "INF"),
+    lexical "float -infinity is -INF" (FloatValue (-1 / 0)) (== "-INF"),
     lexical "float NaN is NaN" (FloatValue (0 / 0)) (== "NaN"),
     lexical "float 0.05 is a valid xsd:float" (FloatValue 0.05) isXsdDouble,
     lexical "boolean True is true" (BooleanValue True) (== "true"),
     lexical "boolean False is false" (BooleanValue False) (== "false"),
     lexical "dateTime has a timezone designator" (DateTimeValue sampleTime) (== "2021-03-04T05:06:07.25Z"),
-    lexical "double -0 keeps its sign" (DoubleValue (-0)) (== "-0.0")
+    testCase "Deadband +infinity is INF" $ do
+      let list = SubscribeRequestItemList V.empty Nothing Nothing (Just (1 / 0)) Nothing Nothing
+      root <- parseStrict (Construction.subscribe (Subscribe Nothing (Just list) False Nothing))
+      itemList <- path [soap "Body", opc "Subscribe", opc "ItemList"] root
+      deadband <- attr (unqualified "Deadband") itemList
+      deadband @?= "INF",
+    testCase "exact lexical forms of decimals" $
+      for_
+        [ (0, "0.0"),
+          (-0, "0.0"),
+          (0.05, "0.05"),
+          (-0.05, "-0.05"),
+          (12.5, "12.5"),
+          (100, "100.0"),
+          (12345678, "12345678.0"),
+          (-12345678.9, "-12345678.9"),
+          (1e-20, "0.00000000000000000001"),
+          (1e21, "1000000000000000000000.0"),
+          (123456789012345678901234567890.000000000000000000012345, "123456789012345678901234567890.000000000000000000012345")
+        ]
+        \(x, expected) -> do
+          element <- valueElem (DecimalValue x)
+          elemText element @?= expected,
+    testCase "decimal array items have no exponent" $ do
+      x <- valueElem (ArrayOfDecimalValue (V.fromList [1e-7, -1e7]))
+      map elemText (elemChildren x) @?= ["0.0000001", "-10000000.0"],
+    testCase "array items spell the infinities INF and -INF" $ do
+      floats <- valueElem (ArrayOfFloatValue (Uv.fromList [1 / 0, -1 / 0]))
+      map elemText (elemChildren floats) @?= ["INF", "-INF"]
+      doubles <- valueElem (ArrayOfDoubleValue (Uv.fromList [1 / 0, -1 / 0]))
+      map elemText (elemChildren doubles) @?= ["INF", "-INF"],
+    lexical "double -0 keeps its sign" (DoubleValue (-0)) (== "-0.0"),
+    testCase "a decimal with a huge exponent does not expand into a huge document" $
+      for_ [10000000, -10000000] \exponent10 -> do
+        let size = ByteString.length (writeBytes [DecimalValue (Scientific.scientific 1 exponent10)])
+        assertBool ("exponent " <> show exponent10 <> " gives a document of " <> show size <> " bytes") (size < 1000),
+    testCase "a decimal is written in fixed notation up to an exponent of 10000" $ do
+      let zeros n = Text.replicate n "0"
+      for_
+        [ (10000, "1" <> zeros 10000 <> ".0"),
+          (-10000, "0." <> zeros 9999 <> "1"),
+          (10001, "1.0e10001"),
+          (-10001, "1.0e-10001")
+        ]
+        \(exponent10, expected) -> do
+          x <- valueElem (DecimalValue (Scientific.scientific 1 exponent10))
+          assertBool ("wrong lexical form for exponent " <> show exponent10) (elemText x == expected),
+    testProperty "any decimal is written exactly and without exponent" $
+      forAll ((,) <$> arbitrary <*> choose (-60, 60)) \(coefficient, exponent10) ->
+        let x = Scientific.scientific coefficient exponent10
+         in ioProperty do
+              written <- elemText <$> valueElem (DecimalValue x)
+              pure $
+                counterexample (show written) $
+                  isXsdDecimal written && readMaybe (Text.unpack written) == Just x
   ]
 
 -- * Round trips
