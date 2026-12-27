@@ -3,6 +3,7 @@ module OpcXmlDaClient.Protocol.XmlParsing where
 import qualified Attoparsec.Data as AttoparsecData
 import qualified Data.Attoparsec.Text as Atto
 import qualified Data.ByteString.Base64 as Base64
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import OpcXmlDaClient.Base.Prelude hiding (Read)
@@ -282,9 +283,7 @@ value = do
       return $ fmap constructor $ childrenByName $ VectorUtil.many $ byName (Just Ns.opc) elementName $ children $ contentNode contentParser
     nonStandard _type =
       return $
-        fmap (#nonStandard . ValueNonStandard _type) $ do
-          Xml.Element _ _ _children <- astElement
-          return _children
+        fmap (#nonStandard . ValueNonStandard _type) childNodes
 
 opcQuality :: Element OpcQuality
 opcQuality =
@@ -541,7 +540,118 @@ arrayOfAnyType elementParser =
               _type <- xsiType
               return $ childrenByName $ fmap Just $ elementParser _type
 
+-- * Namespace scope
+
+-- |
+-- Namespace declarations, which are in scope at some element:
+-- URIs by prefix, with 'Nothing' standing for the default namespace.
+--
+-- A workaround for \"xml-parser\" resolving the prefixes in contents and attributes of an element
+-- without regard for the declarations on that very element and for the default namespace.
+-- Since it does not expose the declarations either,
+-- we have to collect them on the way from the root.
+newtype NamespaceScope
+  = NamespaceScope (Map (Maybe Text) Text)
+
+-- |
+-- Scope outside of the root element.
+-- It only has the \"xml\" prefix, which is bound without a declaration.
+emptyNamespaceScope :: NamespaceScope
+emptyNamespaceScope =
+  NamespaceScope (Map.singleton (Just "xml") Ns.xml)
+
+-- |
+-- Extend the scope of the parent element with the declarations on the current one.
+extendedNamespaceScope :: NamespaceScope -> Element NamespaceScope
+extendedNamespaceScope (NamespaceScope outer) = do
+  Xml.Element _ _attributes _ <- astElement
+  return $ NamespaceScope $ Map.fromList (mapMaybe declaration (Map.toList _attributes)) <> outer
+  where
+    declaration (Xml.Name _localName _namespace _, _uri)
+      | isJust _namespace = Nothing
+      | _localName == "xmlns" = Just (Nothing, _uri)
+      | otherwise = (\_prefix -> (Just _prefix, _uri)) <$> Text.stripPrefix "xmlns:" _localName
+
+-- |
+-- Innermost declaration of the default namespace as is.
+-- I.e., it is an empty string if the default namespace is undeclared with @xmlns=""@.
+declaredDefaultNamespace :: NamespaceScope -> Maybe Text
+declaredDefaultNamespace (NamespaceScope declarations) =
+  Map.lookup Nothing declarations
+
+-- |
+-- Resolve a textual QName according to the rules of XML Schema:
+-- a name without a prefix belongs to the default namespace, if there is one.
+--
+-- Characters of the name are not validated besides them not being spaces
+-- (except U+1680, which XML allows in names).
+resolvedQName :: NamespaceScope -> Text -> Either Text QName
+resolvedQName (NamespaceScope declarations) input =
+  case Atto.parseOnly (Atto.skipSpace *> qName <* Atto.skipSpace <* Atto.endOfInput) input of
+    Right (Nothing, name) ->
+      Right $ case Map.lookup Nothing declarations of
+        Just uri | not (Text.null uri) -> NamespacedQName uri name
+        _ -> UnnamespacedQName name
+    Right (Just prefix, name) ->
+      case Map.lookup (Just prefix) declarations of
+        Just uri -> Right $ NamespacedQName uri name
+        Nothing -> Left $ "Namespace not found: " <> prefix
+    Left _ -> Left $ "Not a QName: " <> showText input
+  where
+    qName = (,) <$> optional (ncName <* Atto.char ':') <*> ncName
+    ncName = Atto.takeWhile1 isNameChar
+    -- Accepts everything that \"xml-parser\" does and more.
+    -- U+1680 is the only character, which both satisfies 'isSpace' and is allowed in XML names.
+    isNameChar x = x /= ':' && (not (isSpace x) || x == '\x1680')
+
+-- |
+-- Content, such as the value of an attribute, interpreted as QName in the provided scope.
+--
+-- The scope must be that of the element, which the content belongs to:
+-- see 'extendedNamespaceScope'.
+scopedQNameContent :: NamespaceScope -> Content QName
+scopedQNameContent =
+  refinedContent . resolvedQName
+
+-- |
+-- Element with QName as its content, given the scope of its parent.
+-- Declarations on the element itself are taken into account.
+qNameElement :: NamespaceScope -> Element QName
+qNameElement _scope = do
+  _scope <- extendedNamespaceScope _scope
+  _nodes <- childNodes
+  -- When the whole text is malformed we settle for the part of it
+  -- preceding any other node: <Value>env:Sender<!-- comment --> text</Value>.
+  case (resolvedQName _scope (nodesQNameText _nodes), resolvedQName _scope (nodesCharacterData (take 1 _nodes))) of
+    (Right qName, _) -> return qName
+    (_, Right qName) -> return qName
+    (Left err, _) -> fail $ Text.unpack err
+
 -- * Helpers
+
+childNodes :: Element [Xml.Node]
+childNodes = do
+  Xml.Element _ _ _nodes <- astElement
+  return _nodes
+
+-- |
+-- Concatenated text of the immediate children of an element.
+-- In contrast to @'children' ('contentNode' 'textContent')@
+-- it is not affected by comments and processing instructions and never fails.
+characterData :: Element Text
+characterData =
+  nodesCharacterData <$> childNodes
+
+-- |
+-- Text of an element, which is expected to have a QName as its content.
+-- There must be no child elements in it, so we ignore them along with everything that follows.
+nodesQNameText :: [Xml.Node] -> Text
+nodesQNameText =
+  nodesCharacterData . takeWhile (\case Xml.NodeElement _ -> False; _ -> True)
+
+nodesCharacterData :: [Xml.Node] -> Text
+nodesCharacterData _nodes =
+  Text.concat [_text | Xml.NodeContent _text <- _nodes]
 
 -- |
 -- A workaround for the fact that OPC uses a non-standard URI for the SOAP ENV
