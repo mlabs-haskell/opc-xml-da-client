@@ -231,7 +231,7 @@ valueElement elementName x =
     OpcQualityValue x ->
       X.element
         (opcQName elementName)
-        ((xsiQName "type", X.qNameContent "OPCQuality") : opcQualityAttributes x)
+        ((xsiQName "type", X.qNameContent (opcQName "OPCQuality")) : opcQualityAttributes x)
         []
     NonStandardValue (ValueNonStandard a b) -> element (qNameQName a) (fmap X.astNode b)
   where

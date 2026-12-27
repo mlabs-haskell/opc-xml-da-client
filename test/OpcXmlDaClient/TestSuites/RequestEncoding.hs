@@ -31,6 +31,7 @@ tests =
     testGroup "Test helpers" helperTests,
     testGroup "Escaping and white space" whitespaceTests,
     testGroup "Lexical forms" lexicalTests,
+    testGroup "xsi:type" xsiTypeTests,
     testGroup "Null array elements" nilTests,
     testGroup "Round trips through the library's parser" roundTripTests
   ]
@@ -526,6 +527,43 @@ customChild bytes = do
   root <- parseStrict bytes
   path (itemsPath <> [opc "Items", opc "Value", (Just "urn:custom", "child")]) root
 
+-- * xsi:type
+
+assertQName :: ByteString -> Elem -> Text -> Name -> Assertion
+assertQName bytes x qName expected =
+  unless (resolveQName x qName == Right expected) $
+    assertFailure $
+      show qName <> " must resolve to " <> show expected <> ", got " <> show (resolveQName x qName)
+        <> "; bytes: "
+        <> show bytes
+
+xsiTypeTests :: [TestTree]
+xsiTypeTests =
+  [ testCase "xsi:type of an OpcQualityValue resolves to {OPC}OPCQuality" $ do
+      let bytes = writeBytes [OpcQualityValue sampleQuality]
+      x <- valueElem (OpcQualityValue sampleQuality)
+      t <- attr (xsi "type") x
+      assertQName bytes x t (opc "OPCQuality"),
+    testCase "library parser reads back the fields of an OpcQualityValue" $
+      for_
+        [ OpcQuality BadCommFailureQualityBits LowLimitBits 0,
+          OpcQuality UncertainEUExceededQualityBits ConstantLimitBits 255
+        ]
+        (roundTrip . OpcQualityValue),
+    testCase "xsi:type of every Value constructor resolves to the expected type" $ do
+      root <- parseStrict (writeBytes (map fst sampleValues))
+      values <- valueElems root
+      length values @?= length sampleValues
+      wrong <- fmap catMaybes . for (zip sampleValues values) $ \((v, expected), x) -> do
+        t <- attr (xsi "type") x
+        let actual = resolveQName x t
+        pure
+          if actual == Right expected
+            then Nothing
+            else Just (constructorName v <> ": xsi:type=" <> show t <> " resolves to " <> show actual <> ", expected " <> show expected)
+      unless (null wrong) $ assertFailure (intercalate "\n" wrong)
+  ]
+
 -- * Null array elements
 
 nilArray :: Value
@@ -600,7 +638,5 @@ roundTripTests :: [TestTree]
 roundTripTests =
   testCase "reads back an array of values of different types" (roundTrip (ArrayOfAnyTypeValue (V.fromList [Just (IntValue 1), Just (StringValue "a")]))) :
     [ testCase ("reads back " <> constructorName v) (roundTrip v)
-      | (v, expected) <- sampleValues,
-        -- Their xsi:type is wrong, so they are not read back as such.
-        expected /= opc "OPCQuality"
+      | (v, _) <- sampleValues
     ]
