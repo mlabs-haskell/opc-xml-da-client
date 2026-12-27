@@ -22,7 +22,7 @@ import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.Protocol.XmlConstruction as Construction
 import qualified OpcXmlDaClient.Protocol.XmlParsing as XmlParsing
 import OpcXmlDaClient.XmlSchemaValues.Types
-import Test.QuickCheck (arbitrary, choose, counterexample, forAll, ioProperty)
+import Test.QuickCheck (arbitrary, choose, counterexample, elements, forAll, ioProperty, listOf, (.&&.), (===))
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck (testProperty)
@@ -486,12 +486,36 @@ whitespaceTests =
     [ survives "markup characters in element text survive" inText textValueIn "a<b>&\"'c ]]> d",
       survives "markup characters in an attribute survive" readOfItemName itemNameIn "a<b>&\"'c ]]> d",
       survives "LF and TAB in element text survive" inText textValueIn "a\nb\tc",
-      [ testCase "markup characters, LF and TAB in a string value are read back" $ do
+      survives "CR in element text survives" inText textValueIn "a\rb",
+      survives "CRLF in element text survives" inText textValueIn "a\r\nb",
+      survives "CR in an attribute survives" readOfItemName itemNameIn "a\rb",
+      survives "LF in an attribute survives" readOfItemName itemNameIn "a\nb",
+      survives "TAB in an attribute survives" readOfItemName itemNameIn "a\tb",
+      survives "text consisting of CRs survives" inText textValueIn "\r\r",
+      survives "leading and trailing white space in an attribute survives" readOfItemName itemNameIn "\t\r\n a \r\n\t",
+      [ testCase "CR, LF and TAB are written as character references" $ do
+          assertContains "ItemName=\"a&#13;&#10;&#9;b\"" (readOfItemName "a\r\n\tb")
+          assertContains ">a&#13;\n\tb</" (inText "a\r\n\tb"),
+        testCase "markup characters, LF and TAB in a string value are read back" $ do
           let value = StringValue "<>&\"' \n\t"
           _ <- parseStrict (writeBytes [value])
           roundTrip value,
         testCase "an empty string value does not become a self-closing element" $
-          assertContains "></ns2:Value>" (inText "")
+          assertContains "></ns2:Value>" (inText ""),
+        testCase "white space in a custom value is referenced too" $ do
+          bytes <- rewrite "" "<cust:child ref=\"a&#10;b\">c&#13;d</cust:child>"
+          assertContains "ref=\"a&#10;b\"" bytes
+          assertContains ">c&#13;d</" bytes,
+        testProperty "any string of markup and white space survives in text and attributes" $
+          forAll (listOf (elements "a <>&\"'\r\n\t\x85\x2028")) \chars ->
+            let input = Text.pack chars
+                received encode extract = do
+                  source <- decode (encode input)
+                  extract (normalise source)
+             in ioProperty do
+                  inElement <- received inText textValueIn
+                  inAttribute <- received readOfItemName itemNameIn
+                  pure (inElement === input .&&. inAttribute === input)
       ]
     ]
   where

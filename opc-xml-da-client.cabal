@@ -45,6 +45,7 @@ common shared-settings
     vector-instances ^>=3.4,
     xml-conduit ^>=1.9.1.1,
     xml-parser ^>=0.1.1,
+    xml-types >=0.3 && <0.4,
 
 library
   import: shared-settings
