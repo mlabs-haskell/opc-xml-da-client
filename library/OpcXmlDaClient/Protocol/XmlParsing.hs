@@ -299,9 +299,25 @@ itemValue =
       return $ do
         childrenByName $ do
           _diagnosticInfo <- optional $ byName (Just Ns.opc) "DiagnosticInfo" $ contentElement textContent
-          _value <- optional $ byName (Just Ns.opc) "Value" $ value
+          -- Both an absent and a nil Value give Nothing
+          _value <- fmap join $ optional $ byName (Just Ns.opc) "Value" $ nillableValue
           _opcQuality <- optional $ byName (Just Ns.opc) "Quality" $ opcQuality
           return (ItemValue _diagnosticInfo _value _opcQuality _valueTypeQualifier _itemPath _itemName _clientItemHandle _timestamp _resultId)
+
+-- |
+-- A value element, which may be marked with @xsi:nil@.
+--
+-- A nil element gives 'Nothing', regardless of its @xsi:type@ and content.
+-- Any marker besides @true@ and @1@ means that the element is not nil.
+nillableValue :: Element (Maybe Value)
+nillableValue = do
+  _isNil <-
+    attributesByName $
+      -- Not "booleanContent", since that one takes anything starting with "t", "y" or "1" for true
+      byName (Just Ns.xsi) "nil" (flip elem ["true", "1"] . Text.strip <$> textContent) <|> pure False
+  if _isNil
+    then return Nothing
+    else fmap Just value
 
 value :: Element Value
 value = do
@@ -432,7 +448,8 @@ itemProperty :: Element ItemProperty
 itemProperty =
   join $
     childrenByName $ do
-      _value <- optional $ byName (Just Ns.opc) "Value" $ value
+      -- Both an absent and a nil Value give Nothing
+      _value <- fmap join $ optional $ byName (Just Ns.opc) "Value" $ nillableValue
       return $
         attributesByName $ do
           _name <- byName Nothing "Name" adaptedQNameContent

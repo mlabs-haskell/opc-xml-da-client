@@ -20,6 +20,7 @@ import qualified XmlParser as Xp
 tests :: [TestTree]
 tests =
   [ testGroup "dateTime" dateTimeTests,
+    testGroup "nil" nilTests,
     testGroup "character data" commentTests
   ]
 
@@ -103,6 +104,83 @@ dateTimeTests =
     testCase "parser: year above 9999 is rejected" $
       rejects "10000-05-01T12:00:00Z"
   ]
+
+-- * xsi:nil
+
+nilTests :: [TestTree]
+nilTests =
+  [ testCase "xsi:nil=true without xsi:type" $
+      assertNilItem nilTrueXml,
+    testCase "xsi:nil=1 without xsi:type" $
+      assertNilItem nilOneXml,
+    testCase "xsi:nil=true with xsi:type=xsd:int" $
+      assertNilItem nilIntXml,
+    testCase "xsi:nil=true with xsi:type=xsd:string" $
+      assertNilItem nilStringXml,
+    testCase "xsi:nil=true in an ItemProperty value" $
+      assertEqual
+        ""
+        (Right (Right [[(UnnamespacedQName "value", Nothing), (UnnamespacedQName "scanRate", Just (FloatValue 100))]]))
+        ( (fmap . fmap)
+            (fmap (fmap (\p -> (#name p, #value p)) . Vector.toList . #properties) . Vector.toList . #propertyLists)
+            (Xp.parseByteString XmlParsing.getPropertiesResponse nilPropertyXml)
+        ),
+    testCase "nil element in ArrayOfAnyType" $
+      assertItems
+        (fmap #value)
+        [Just (ArrayOfAnyTypeValue [Nothing])]
+        nilAnyTypeXml,
+    -- Behaviour deliberately left as is: with a stricter marker the first element would fail for lack of a type
+    testCase "lenient marker of an anyType element" $
+      assertItems (fmap #value) [Just (ArrayOfAnyTypeValue [Nothing, Nothing])] $
+        itemXml "<Value xsi:type='o:ArrayOfAnyType'><anyType xsi:nil='yes'/><anyType xsi:nil='yes' xsi:type='xsd:int'/></Value>",
+    testCase "xsi:nil=true with an array type" $
+      assertItems
+        (fmap #value)
+        [Nothing]
+        (itemXml "<Value xsi:type='o:ArrayOfInt' xsi:nil='true'/>"),
+    testCase "xsi:nil=false leaves a typed value intact" $
+      assertItems
+        (fmap #value)
+        [Just (IntValue 5)]
+        (itemXml "<Value xsi:type='xsd:int' xsi:nil='false'>5</Value>"),
+    testCase "unreadable xsi:nil leaves a typed value intact" $
+      assertItems
+        (fmap #value)
+        [Just (IntValue 5)]
+        (itemXml "<Value xsi:type='xsd:int' xsi:nil='maybe'>5</Value>"),
+    testCase "xsi:nil, which is not exactly true or 1, leaves a typed value intact" $
+      assertItems
+        (Vector.fromList . fmap #value)
+        (Vector.replicate (Vector.length notNilMarkers) (Just (IntValue 5)))
+        (nilMarkersXml notNilMarkers),
+    testCase "true and 1 with surrounding whitespace are nil regardless of the content" $
+      assertItems (fmap #value) [Nothing, Nothing, Nothing, Nothing] $
+        nilMarkersXml ["true", "1", " true ", "&#9;1&#10;"],
+    testCase "xsi:nil with surrounding whitespace and without xsi:type" $
+      assertItems (fmap #value) [Nothing] $
+        itemXml "<Value xsi:nil=' true '/>",
+    -- Behaviour deliberately left as is: arguably an empty element could be read as no value
+    testCase "empty Value without xsi:nil and xsi:type fails" $
+      assertFails
+        (Xp.parseByteString XmlParsing.readResponse emptyValueXml),
+    -- Behaviour deliberately left as is: without a type there is no basis for choosing a value
+    testCase "untyped Value with text fails" $
+      assertFails
+        (Xp.parseByteString XmlParsing.readResponse untypedTextValueXml)
+  ]
+
+notNilMarkers :: Vector ByteString
+notNilMarkers =
+  ["false", "0", " false ", "", "tango", "yes", "y", "t", "10", "1x", "truthy", "TRUE", "True", "true false", "maybe", "2", "-1", "no", "FALSE"]
+
+-- | An item with the same integer value for each of the values of @xsi:nil@.
+nilMarkersXml :: Vector ByteString -> ByteString
+nilMarkersXml markers =
+  readXml ("<RItemList>" <> foldMap item markers <> "</RItemList>")
+  where
+    item marker =
+      "<Items><Value xsi:type='xsd:int' xsi:nil='" <> marker <> "'>5</Value></Items>"
 
 -- * Comments inside text
 
@@ -253,6 +331,24 @@ assertItems project = assertRead (project . itemsOf)
 
 itemsOf :: ReadResponse -> [ItemValue]
 itemsOf = maybe [] (Vector.toList . #items) . #rItemList
+
+-- | The first item has no value, everything else is intact.
+assertNilItem :: ByteString -> Assertion
+assertNilItem =
+  assertItems
+    id
+    [ ItemValue
+        Nothing
+        Nothing
+        (Just (OpcQuality #bad #none 0))
+        Nothing
+        Nothing
+        (Just "Name1")
+        (Just "h1")
+        (Just (utcTime "2024-05-01 11:59:59 UTC"))
+        Nothing,
+      ItemValue Nothing (Just (IntValue 5)) Nothing Nothing Nothing (Just "Name2") (Just "h2") Nothing Nothing
+    ]
 
 -- | None of the elements is acceptable as the content of an item.
 assertItemsFail :: [ByteString] -> Assertion
@@ -442,6 +538,168 @@ malformedZoneXml =
       "      <RItemList>",
       "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59+1:00'>",
       "          <Value xsi:type='xsd:int'>1234</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+nilTrueXml :: ByteString
+nilTrueXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' ClientItemHandle='h1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:nil='true'/>",
+      "          <Quality QualityField='bad'/>",
+      "        </Items>",
+      "        <Items ItemName='Name2' ClientItemHandle='h2'>",
+      "          <Value xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+nilOneXml :: ByteString
+nilOneXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' ClientItemHandle='h1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:nil='1'/>",
+      "          <Quality QualityField='bad'/>",
+      "        </Items>",
+      "        <Items ItemName='Name2' ClientItemHandle='h2'>",
+      "          <Value xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+nilIntXml :: ByteString
+nilIntXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' ClientItemHandle='h1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:type='xsd:int' xsi:nil='true'/>",
+      "          <Quality QualityField='bad'/>",
+      "        </Items>",
+      "        <Items ItemName='Name2' ClientItemHandle='h2'>",
+      "          <Value xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+nilStringXml :: ByteString
+nilStringXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' ClientItemHandle='h1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:type='xsd:string' xsi:nil='true'/>",
+      "          <Quality QualityField='bad'/>",
+      "        </Items>",
+      "        <Items ItemName='Name2' ClientItemHandle='h2'>",
+      "          <Value xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+nilPropertyXml :: ByteString
+nilPropertyXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <GetPropertiesResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <PropertyLists ItemName='Name1'>",
+      "        <Properties Name='value'>",
+      "          <Value xsi:nil='true'/>",
+      "        </Properties>",
+      "        <Properties Name='scanRate'>",
+      "          <Value xsi:type='xsd:float'>100</Value>",
+      "        </Properties>",
+      "      </PropertyLists>",
+      "    </GetPropertiesResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+nilAnyTypeXml :: ByteString
+nilAnyTypeXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:o='http://opcfoundation.org/webservices/XMLDA/1.0/' xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1'>",
+      "          <Value xsi:type='o:ArrayOfAnyType'><anyType xsi:nil='true'/></Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+emptyValueXml :: ByteString
+emptyValueXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value/>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+untypedTextValueXml :: ByteString
+untypedTextValueXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value>abc</Value>",
       "        </Items>",
       "      </RItemList>",
       "    </ReadResponse>",
