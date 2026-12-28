@@ -24,6 +24,11 @@ Domain.declare
 
 deriving instance Ord Date
 
+-- |
+-- Structural, same as the equality: compares the local times first and then the time zones.
+-- It is not the chronological order.
+deriving instance Ord DateTime
+
 deriving instance Ord Time
 
 instance Ord Duration where

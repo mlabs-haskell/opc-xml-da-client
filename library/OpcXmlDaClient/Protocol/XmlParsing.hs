@@ -634,8 +634,9 @@ base64BinaryContent :: Content ByteString
 base64BinaryContent = refinedContent $ Base64.decodeBase64Untyped . TextEncoding.encodeUtf8
 
 -- |
--- A specific instance in time.
-dateTimeContent :: Content UTCTime
+-- A local time with an optional time zone.
+-- It is a specific instant only if the zone is present.
+dateTimeContent :: Content DateTime
 dateTimeContent = attoparsedContent XmlSchemaValuesAttoparsec.dateTime
 
 -- |

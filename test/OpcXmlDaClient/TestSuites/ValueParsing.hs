@@ -8,6 +8,7 @@ import qualified Data.Attoparsec.Text as Atto
 import qualified Data.ByteString.Char8 as Char8
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import Data.Time (minutesToTimeZone, utc)
 import qualified Data.Vector as Vector
 import qualified Data.Vector.Unboxed as Unboxed
 import OpcXmlDaClient.Base.Prelude hiding (Read)
@@ -33,61 +34,64 @@ tests =
 
 -- * xsd:dateTime
 
--- Reading a value without a timezone as UTC is an assumption. XML Schema leaves
--- the zone of such a value undetermined, and a server may well mean its local time.
+-- XML Schema leaves the zone of a value without a timezone undetermined.
+-- We must report that and leave the interpretation to the application.
 
 dateTimeTests :: [TestTree]
 dateTimeTests =
-  [ testCase "parser: no timezone is read as UTC" $
-      parsesAs "2024-05-01 12:00:00 UTC" "2024-05-01T12:00:00",
+  [ testCase "parser: no timezone is reported as absent" $
+      parsesAs (zoneless "2024-05-01 12:00:00") "2024-05-01T12:00:00",
     testCase "parser: no timezone, 3 fractional digits" $
-      parsesAs "2024-05-01 12:00:00.123 UTC" "2024-05-01T12:00:00.123",
+      parsesAs (zoneless "2024-05-01 12:00:00.123") "2024-05-01T12:00:00.123",
     testCase "parser: no timezone, 7 fractional digits (.NET)" $
-      parsesAs "2024-05-01 12:00:00.1234567 UTC" "2024-05-01T12:00:00.1234567",
+      parsesAs (zoneless "2024-05-01 12:00:00.1234567") "2024-05-01T12:00:00.1234567",
     testCase "response: item Timestamp with 7 fractional digits and no timezone" $
       assertItems
         (fmap #timestamp)
-        [Just (utcTime "2024-05-01 11:59:59.1234567 UTC")]
+        [Just (zoneless "2024-05-01 11:59:59.1234567")]
         sevenDigitTimestampXml,
     testCase "response: zone-less RcvTime and ReplyTime" $
       assertRead
         (fmap (\r -> (#rcvTime r, #replyTime r)) . #readResult)
-        (Just (utcTime "2024-05-01 12:00:00 UTC", utcTime "2024-05-01 12:00:01 UTC"))
+        (Just (zoneless "2024-05-01 12:00:00", zoneless "2024-05-01 12:00:01"))
         zonelessReplyBaseXml,
     testCase "response: zone-less item Timestamp" $
       assertItems
         (fmap #timestamp)
-        [Just (utcTime "2024-05-01 11:59:59 UTC")]
+        [Just (zoneless "2024-05-01 11:59:59")]
         zonelessTimestampXml,
     testCase "response: zone-less StartTime in GetStatusResponse" $
       assertEqual
         ""
-        (Right (Right (Just (utcTime "2024-05-01 08:00:00 UTC"))))
+        (Right (Right (Just (zoneless "2024-05-01 08:00:00"))))
         ((fmap . fmap) (fmap #startTime . #status) (Xp.parseByteString XmlParsing.getStatusResponse zonelessStartTimeXml)),
     testCase "response: zone-less xsd:dateTime value" $
       assertItems
         (fmap #value)
-        [Just (DateTimeValue (utcTime "2024-05-01 12:00:00.123 UTC"))]
+        [Just (DateTimeValue (zoneless "2024-05-01 12:00:00.123"))]
         zonelessDateTimeValueXml,
     testCase "response: zone-less element in ArrayOfDateTime" $
       assertItems
         (fmap #value)
         [ Just
             ( ArrayOfDateTimeValue
-                [utcTime "2024-05-01 12:00:00 UTC", utcTime "2024-05-01 13:00:00 UTC"]
+                [inUtc "2024-05-01 12:00:00", zoneless "2024-05-01 13:00:00"]
             )
         ]
         zonelessArrayOfDateTimeXml,
     testCase "parser: Z" $
-      parsesAs "2024-05-01 12:00:00 UTC" "2024-05-01T12:00:00Z",
+      parsesAs (inUtc "2024-05-01 12:00:00") "2024-05-01T12:00:00Z",
     testCase "parser: +02:00" $
-      parsesAs "2024-05-01 10:00:00 UTC" "2024-05-01T12:00:00+02:00",
+      parsesAs (withOffset 120 "2024-05-01 12:00:00") "2024-05-01T12:00:00+02:00",
     testCase "parser: -05:30" $
-      parsesAs "2024-05-01 17:30:00 UTC" "2024-05-01T12:00:00-05:30",
+      parsesAs (withOffset (-330) "2024-05-01 12:00:00") "2024-05-01T12:00:00-05:30",
+    testCase "parser: a value without a timezone differs from the same one in UTC" $ do
+      let parse = Atto.parseOnly XmlSchemaValuesAttoparsec.dateTime
+      assertBool "Not distinguishable" (parse "2024-05-01T12:00:00" /= parse "2024-05-01T12:00:00Z"),
     testCase "response: offsets in RcvTime and Timestamp" $
       assertRead
         (\r -> (fmap #rcvTime (#readResult r), fmap #timestamp (itemsOf r)))
-        (Just (utcTime "2024-05-01 12:00:00 UTC"), [Just (utcTime "2024-05-01 11:59:59 UTC")])
+        (Just (withOffset 120 "2024-05-01 14:00:00"), [Just (withOffset (-330) "2024-05-01 06:29:59")])
         offsetTimesXml,
     -- Dropping the malformed timezone would silently give a wrong time
     testCase "parser: malformed timezone +1:00 is rejected" $
@@ -101,7 +105,7 @@ dateTimeTests =
       assertFails
         (Xp.parseByteString XmlParsing.readResponse junkAfterZoneXml),
     testCase "parser: surrounding whitespace is ignored" $
-      parsesAs "2024-05-01 12:00:00 UTC" " 2024-05-01T12:00:00 \n",
+      parsesAs (zoneless "2024-05-01 12:00:00") " 2024-05-01T12:00:00 \n",
     -- Behaviour deliberately left as is: XML Schema allows 24:00:00, meaning 00:00:00 of the next day
     testCase "parser: 24:00:00 is rejected" $
       rejects "2024-05-01T24:00:00Z",
@@ -550,7 +554,7 @@ commentTests =
       assertItems (fmap #value) [Just (IntValue 1234)] $
         itemXml "<Value xsi:type='xsd:int'><!-- c -->1<?pi?>2<![CDATA[3]]><!-- c -->4</Value>",
     testCase "comment inside a dateTime value" $
-      assertItems (fmap #value) [Just (DateTimeValue (utcTime "2024-05-01 12:00:00 UTC"))] $
+      assertItems (fmap #value) [Just (DateTimeValue (inUtc "2024-05-01 12:00:00"))] $
         itemXml "<Value xsi:type='xsd:dateTime'>2024-05-01<!-- c -->T12:00:00Z</Value>",
     testCase "comment inside a QName value" $
       assertItems (fmap #value) [Just (QNameValue (NamespacedQName Ns.xsd "int"))] $
@@ -594,8 +598,8 @@ commentTests =
     testCase "comment before the timezone of a dateTime" $
       assertItems
         (fmap #value)
-        [ Just (DateTimeValue (utcTime "2024-05-01 10:00:00 UTC")),
-          Just (ArrayOfDateTimeValue [utcTime "2024-05-01 10:00:00 UTC"])
+        [ Just (DateTimeValue (withOffset 120 "2024-05-01 12:00:00")),
+          Just (ArrayOfDateTimeValue [withOffset 120 "2024-05-01 12:00:00"])
         ]
         $ readXml
           "<RItemList>\
@@ -772,12 +776,19 @@ errorsElementTests =
 
 -- * Helpers
 
-utcTime :: String -> UTCTime
-utcTime = read
+zoneless :: String -> DateTime
+zoneless source = DateTime (read source) Nothing
 
-parsesAs :: String -> Text -> Assertion
+inUtc :: String -> DateTime
+inUtc source = DateTime (read source) (Just utc)
+
+-- | With an offset in minutes.
+withOffset :: Int -> String -> DateTime
+withOffset offset source = DateTime (read source) (Just (minutesToTimeZone offset))
+
+parsesAs :: DateTime -> Text -> Assertion
 parsesAs expected input =
-  assertEqual "" (Right (utcTime expected)) (Atto.parseOnly XmlSchemaValuesAttoparsec.dateTime input)
+  assertEqual "" (Right expected) (Atto.parseOnly XmlSchemaValuesAttoparsec.dateTime input)
 
 rejects :: Text -> Assertion
 rejects input =
@@ -817,7 +828,7 @@ assertNilItem =
         Nothing
         (Just "Name1")
         (Just "h1")
-        (Just (utcTime "2024-05-01 11:59:59 UTC"))
+        (Just (inUtc "2024-05-01 11:59:59"))
         Nothing,
       ItemValue Nothing (Just (IntValue 5)) Nothing Nothing Nothing (Just "Name2") (Just "h2") Nothing Nothing
     ]

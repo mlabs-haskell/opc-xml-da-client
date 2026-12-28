@@ -8,12 +8,14 @@
 -- those checks are implemented here.
 module OpcXmlDaClient.TestSuites.RequestEncoding (tests) where
 
+import qualified Data.Attoparsec.Text as Atto
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as Lbs
 import qualified Data.Map.Strict as Map
 import qualified Data.Scientific as Scientific
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import Data.Time (minutesToTimeZone, utc)
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as Uv
 import OpcXmlDaClient.Base.Prelude hiding (Read, read)
@@ -21,6 +23,7 @@ import qualified OpcXmlDaClient.Protocol.Namespaces as Ns
 import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.Protocol.XmlConstruction as Construction
 import qualified OpcXmlDaClient.Protocol.XmlParsing as XmlParsing
+import qualified OpcXmlDaClient.XmlSchemaValues.Attoparsec as XmlSchemaValuesAttoparsec
 import OpcXmlDaClient.XmlSchemaValues.Types
 import Test.QuickCheck (arbitrary, choose, counterexample, elements, forAll, ioProperty, listOf, (.&&.), (===))
 import Test.Tasty
@@ -35,6 +38,7 @@ tests =
     testGroup "Test helpers" helperTests,
     testGroup "Escaping and white space" whitespaceTests,
     testGroup "Lexical forms" lexicalTests,
+    testGroup "Timezones of dateTime" dateTimeZoneTests,
     testGroup "xsi:type" xsiTypeTests,
     testGroup "Null array elements" nilTests,
     testGroup "Round trips through the library's parser" roundTripTests
@@ -235,8 +239,11 @@ valueElem v = do
   root <- parseStrict (writeBytes [v])
   path (itemsPath <> [opc "Items", opc "Value"]) root
 
-sampleTime :: UTCTime
-sampleTime = fromMaybe (error "Bad time") (readMaybe "2021-03-04 05:06:07.25 UTC")
+sampleTime :: DateTime
+sampleTime = DateTime sampleLocalTime (Just utc)
+
+sampleLocalTime :: LocalTime
+sampleLocalTime = fromMaybe (error "Bad time") (readMaybe "2021-03-04 05:06:07.25")
 
 sampleDay :: Day
 sampleDay = fromMaybe (error "Bad day") (readMaybe "2021-03-04")
@@ -662,7 +669,10 @@ lexicalTests =
     lexical "float 0.05 is a valid xsd:float" (FloatValue 0.05) isXsdDouble,
     lexical "boolean True is true" (BooleanValue True) (== "true"),
     lexical "boolean False is false" (BooleanValue False) (== "false"),
-    lexical "dateTime has a timezone designator" (DateTimeValue sampleTime) (== "2021-03-04T05:06:07.25Z"),
+    lexical "dateTime in UTC ends with Z" (DateTimeValue sampleTime) (== "2021-03-04T05:06:07.25Z"),
+    lexical "dateTime with a zero offset ends with Z" (DateTimeValue (DateTime sampleLocalTime (Just (minutesToTimeZone 0)))) (== "2021-03-04T05:06:07.25Z"),
+    lexical "dateTime with an offset ends with it" (DateTimeValue (DateTime sampleLocalTime (Just (minutesToTimeZone 120)))) (== "2021-03-04T05:06:07.25+02:00"),
+    lexical "dateTime without a timezone has no designator" (DateTimeValue (DateTime sampleLocalTime Nothing)) (== "2021-03-04T05:06:07.25"),
     testCase "Deadband +infinity is INF" $ do
       let list = SubscribeRequestItemList V.empty Nothing Nothing (Just (1 / 0)) Nothing Nothing
       root <- parseStrict (Construction.subscribe (Subscribe Nothing (Just list) False Nothing))
@@ -719,6 +729,41 @@ lexicalTests =
                 counterexample (show written) $
                   isXsdDecimal written && readMaybe (Text.unpack written) == Just x
   ]
+
+-- * Timezones of dateTime
+
+-- | A dateTime from a response must go into a request with the same local time,
+-- the same offset and the same presence of the zone.
+dateTimeZoneTests :: [TestTree]
+dateTimeZoneTests =
+  [ testCase "RequestDeadline" $
+      writtenBack \time -> do
+        let options = RequestOptions False False False False False (Just time) Nothing Nothing
+        root <- parseStrict (Construction.read (Read (Just options) Nothing))
+        attr (unqualified "RequestDeadline") =<< path [soap "Body", opc "Read", opc "Options"] root,
+    testCase "HoldTime" $
+      writtenBack \time -> do
+        root <- parseStrict (Construction.subscriptionPolledRefresh (SubscriptionPolledRefresh Nothing V.empty (Just time) 0 False))
+        attr (unqualified "HoldTime") =<< path [soap "Body", opc "SubscriptionPolledRefresh"] root,
+    testCase "Timestamp" $
+      writtenBack \time -> do
+        root <- parseStrict (Construction.write (writeOf [ItemValue Nothing Nothing Nothing Nothing Nothing (Just "item") Nothing (Just time) Nothing]))
+        attr (unqualified "Timestamp") =<< path (itemsPath <> [opc "Items"]) root,
+    testCase "dateTime value" $
+      writtenBack \time ->
+        elemText <$> valueElem (DateTimeValue time),
+    testCase "ArrayOfDateTime value" $
+      writtenBack \time -> do
+        x <- valueElem (ArrayOfDateTimeValue (V.singleton time))
+        pure (foldMap elemText (elemChildren x))
+  ]
+  where
+    writtenBack :: (DateTime -> IO Text) -> Assertion
+    writtenBack write =
+      for_ ["2024-05-01T11:59:59", "2024-05-01T11:59:59.1234567", "2024-05-01T11:59:59Z", "2024-05-01T11:59:59+02:00", "2024-05-01T11:59:59.5-05:30"] \source -> do
+        time <- either assertFailure pure (Atto.parseOnly XmlSchemaValuesAttoparsec.dateTime source)
+        written <- write time
+        written @?= source
 
 -- * Round trips
 

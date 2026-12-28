@@ -4,6 +4,14 @@ Date:
     day: Day
     timeZone: Maybe TimeZone
 
+DateTime:
+  product:
+    # As written by the sender, not converted.
+    localTime: LocalTime
+    # Nothing if the sender has not specified it.
+    # Then the value does not determine an instant and it is up to the application to interpret it.
+    timeZone: Maybe TimeZone
+
 Time:
   product:
     timeOfDay: TimeOfDay
