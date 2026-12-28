@@ -2,11 +2,13 @@
 
 module OpcXmlDaClient.TestSuites.Protocol where
 
+import Data.Time (minutesToTimeZone)
 import qualified Data.Vector as Vector
 import OpcXmlDaClient.Base.Prelude
 import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.Protocol.XmlParsing as XmlParsing
 import qualified OpcXmlDaClient.TestSuites.Protocol.Pcap as Pcap
+import OpcXmlDaClient.XmlSchemaValues.Types
 import Test.QuickCheck.Instances ()
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -30,7 +32,7 @@ initTests = do
               testCase "DateTime" $ do
                 assertEqual
                   ""
-                  (Right (Right (Just (read "2019-09-23 16:01:50.576+00:00"))))
+                  (Right (Right (Just (DateTime (read "2019-09-23 16:01:50.576") (Just (minutesToTimeZone 0))))))
                   ((fmap . fmap) (fmap #rcvTime . #subscribeResult) parsingResult),
               testCase "Item value at offset 0" $ do
                 assertEqual

@@ -12,8 +12,8 @@ GetStatusResponse:
 
 ReplyBase:
   product:
-    rcvTime: UTCTime
-    replyTime: UTCTime
+    rcvTime: DateTime
+    replyTime: DateTime
     clientRequestHandle: Maybe Text
     revisedLocaleId: Maybe Text
     serverState: ServerState
@@ -33,7 +33,7 @@ ServerStatus:
     vendorInfo: Maybe Text
     supportedLocaleIds: Vector Text
     supportedInterfaceVersions: Vector Text
-    startTime: UTCTime
+    startTime: DateTime
     productVersion: Maybe Text
 
 Read:
@@ -48,7 +48,7 @@ RequestOptions:
     returnItemTime: Bool
     returnItemPath: Bool
     returnItemName: Bool
-    requestDeadline: Maybe UTCTime
+    requestDeadline: Maybe DateTime
     clientRequestHandle: Maybe Text
     localeId: Maybe Text
 
@@ -87,7 +87,7 @@ ItemValue:
     itemPath: Maybe Text
     itemName: Maybe Text
     clientItemHandle: Maybe Text
-    timestamp: Maybe UTCTime
+    timestamp: Maybe DateTime
     resultId: Maybe QName
 
 OpcQuality:
@@ -194,7 +194,7 @@ SubscriptionPolledRefresh:
   product:
     options: Maybe RequestOptions
     serverSubHandles: Vector Text
-    holdTime: Maybe UTCTime
+    holdTime: Maybe DateTime
     waitTime: Int32
     returnAllItems: Bool
 
@@ -392,7 +392,7 @@ Value:
     unsignedShort: Word16
     unsignedByte: Word8
     base64Binary: ByteString
-    dateTime: UTCTime
+    dateTime: DateTime
     time: Time
     date: Date
     duration: Duration
@@ -409,7 +409,7 @@ Value:
     arrayOfDouble: Uv.Vector Double
     arrayOfBoolean: Uv.Vector Bool
     arrayOfString: Vector Text
-    arrayOfDateTime: Vector UTCTime
+    arrayOfDateTime: Vector DateTime
     arrayOfAnyType: Vector (Maybe Value)
     opcQuality: OpcQuality
     nonStandard:

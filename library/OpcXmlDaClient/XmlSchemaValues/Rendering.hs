@@ -6,13 +6,19 @@ module OpcXmlDaClient.XmlSchemaValues.Rendering
   )
 where
 
+import Data.Time (timeZoneMinutes)
 import qualified Data.Time.Format.ISO8601 as Iso8601
 import OpcXmlDaClient.Base.Prelude
 import OpcXmlDaClient.XmlSchemaValues.Types
 import TextBuilder
 
-dateTime :: UTCTime -> TextBuilder
-dateTime = iso8601Show
+-- |
+-- A zero offset is rendered as @Z@.
+-- A value without a timezone is rendered without a designator.
+dateTime :: DateTime -> TextBuilder
+dateTime (DateTime a b) = iso8601Show a <> foldMap designator b
+  where
+    designator x = if timeZoneMinutes x == 0 then "Z" else iso8601Show x
 
 time :: Time -> TextBuilder
 time (Time a b) = iso8601Show a <> foldMap iso8601Show b

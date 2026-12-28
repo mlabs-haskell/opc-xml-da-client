@@ -488,7 +488,7 @@ unsignedByteContent = shownContent
 base64BinaryContent :: ByteString -> X.Content
 base64BinaryContent = X.textContent . extractBase64 . Base64.encodeBase64
 
-dateTimeContent :: UTCTime -> X.Content
+dateTimeContent :: DateTime -> X.Content
 dateTimeContent = X.textContent . Tb.toText . XmlSchemaValuesRendering.dateTime
 
 timeContent :: Time -> X.Content
