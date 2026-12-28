@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedLists #-}
 
 -- |
--- How values in successful responses are parsed.
+-- How values and errors in successful responses are parsed.
 module OpcXmlDaClient.TestSuites.ValueParsing where
 
 import qualified Data.Attoparsec.Text as Atto
@@ -27,7 +27,8 @@ tests =
     testGroup "namespace scope of QNames" qNameTests,
     testGroup "character data" commentTests,
     testGroup "floating point" floatTests,
-    testGroup "other primitives" numberTests
+    testGroup "other primitives" numberTests,
+    testGroup "Errors element" errorsElementTests
   ]
 
 -- * xsd:dateTime
@@ -460,11 +461,13 @@ qNamesByLevel =
       foldMap @[]
         (levels XmlParsing.subscribeResponse (\r -> foldMap (foldMap (itemQNames . #itemValue) . #items) (#rItemList r) <> foldMap errorQNames (#errors r)))
         [ [("SubscribeResponse", ""), ("RItemList", ""), ("Items", ""), ("ItemValue", ""), qNameValue],
+          [("SubscribeResponse", ""), ("Errors", "ID='v:a'")],
           [("SubscribeResponse", ""), ("OPCError", "ID='v:a'")]
         ],
       foldMap @[]
         (levels XmlParsing.subscriptionPolledRefreshResponse (\r -> foldMap (foldMap itemQNames . #items) (#rItemList r) <> foldMap errorQNames (#errors r)))
         [ [("SubscriptionPolledRefreshResponse", ""), ("RItemList", ""), ("Items", ""), qNameValue],
+          [("SubscriptionPolledRefreshResponse", ""), ("Errors", "ID='v:a'")],
           [("SubscriptionPolledRefreshResponse", ""), ("OPCError", "ID='v:a'")]
         ],
       foldMap @[]
@@ -742,6 +745,30 @@ numberTests =
         [Just (IntValue 5), Just (DecimalValue 1.5)]
         (valuesXml [("int", "5.0"), ("decimal", "1.5x")])
   ]
+
+-- * Errors element
+
+errorsElementTests :: [TestTree]
+errorsElementTests =
+  [ testCase "SubscribeResponse" $
+      for_ responses $ \(content, expected) ->
+        assertEqual "" (Right (Right expected)) $
+          (fmap . fmap) (fmap #id . Vector.toList . #errors) $
+            Xp.parseByteString XmlParsing.subscribeResponse (opcXml "SubscribeResponse" content),
+    testCase "SubscriptionPolledRefreshResponse" $
+      for_ responses $ \(content, expected) ->
+        assertEqual "" (Right (Right expected)) $
+          (fmap . fmap) (fmap #id . Vector.toList . #errors) $
+            Xp.parseByteString XmlParsing.subscriptionPolledRefreshResponse (opcXml "SubscriptionPolledRefreshResponse" content)
+  ]
+  where
+    responses :: [(ByteString, [QName])]
+    responses =
+      [ ("<Errors ID='E_A'><Text>a</Text></Errors><Errors ID='E_B'/>", [NamespacedQName Ns.opc "E_A", NamespacedQName Ns.opc "E_B"]),
+        -- Not what the specification says, but we have always accepted it
+        ("<OPCError ID='E_A'/><OPCError ID='E_B'/>", [NamespacedQName Ns.opc "E_A", NamespacedQName Ns.opc "E_B"]),
+        ("<Errors ID='E_A'/><OPCError ID='E_B'/>", [NamespacedQName Ns.opc "E_A", NamespacedQName Ns.opc "E_B"])
+      ]
 
 -- * Helpers
 

@@ -69,7 +69,7 @@ subscribeResponse =
           childrenByName $ do
             _subscribeResult <- optional $ byName (Just Ns.opc) "SubscribeResult" $ replyBase
             _rItemList <- optional $ byOpcName _scope "RItemList" scopedSubscribeReplyItemList
-            _errors <- VectorUtil.many $ byOpcName _scope "OPCError" scopedOpcError
+            _errors <- subscriptionErrors _scope
             return $ SubscribeResponse _subscribeResult _rItemList _errors _subHandle
 
 subscriptionPolledRefreshResponse :: Element (Either SoapFault SubscriptionPolledRefreshResponse)
@@ -80,7 +80,7 @@ subscriptionPolledRefreshResponse =
         _subscriptionPolledRefreshResult <- optional $ byName (Just Ns.opc) "SubscriptionPolledRefreshResult" $ replyBase
         _invalidServerSubHandles <- VectorUtil.many $ byName (Just Ns.opc) "InvalidServerSubHandles" $ contentElement textContent
         _rItemList <- VectorUtil.many $ byOpcName _scope "RItemList" scopedSubscribePolledRefreshReplyItemList
-        _errors <- VectorUtil.many $ byOpcName _scope "OPCError" scopedOpcError
+        _errors <- subscriptionErrors _scope
         return $
           attributesByName $ do
             _dataBufferOverflow <- byName Nothing "DataBufferOverflow" booleanContent <|> pure False
@@ -289,6 +289,16 @@ scopedOpcError _scope =
         childrenByName $ do
           _text <- optional $ byName (Just Ns.opc) "Text" $ contentElement textContent
           return $ OpcError _text _id
+
+-- |
+-- Errors of the responses to Subscribe and SubscriptionPolledRefresh.
+--
+-- The specification names the element \"Errors\" there as in all the other responses.
+-- \"OPCError\" is the name of its type, which we also accept as the name of the element.
+subscriptionErrors :: NamespaceScope -> ByName Element (Vector OpcError)
+subscriptionErrors _scope =
+  VectorUtil.many $
+    byOpcName _scope "Errors" scopedOpcError <|> byOpcName _scope "OPCError" scopedOpcError
 
 scopedItemValue :: NamespaceScope -> Element ItemValue
 scopedItemValue _scope =
