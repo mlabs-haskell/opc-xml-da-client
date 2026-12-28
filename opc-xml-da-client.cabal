@@ -90,6 +90,7 @@ test-suite test
     OpcXmlDaClient.TestSuites.Mocking
     OpcXmlDaClient.TestSuites.Protocol
     OpcXmlDaClient.TestSuites.Protocol.Pcap
+    OpcXmlDaClient.TestSuites.SoapFault
     OpcXmlDaClient.TestSuites.RequestEncoding
     OpcXmlDaClient.TestSuites.XmlSchemaValues
     OpcXmlDaClient.XmlBuilder

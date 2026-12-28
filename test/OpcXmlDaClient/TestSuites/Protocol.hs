@@ -10,6 +10,7 @@ import qualified OpcXmlDaClient.TestSuites.Protocol.Pcap as Pcap
 import Test.QuickCheck.Instances ()
 import Test.Tasty
 import Test.Tasty.HUnit
+import qualified Text.XML as Xml
 import qualified XmlParser as Xp
 
 initTests :: IO [TestTree]
@@ -54,7 +55,7 @@ initTests = do
          in [ testCase "" $ do
                 assertEqual
                   ""
-                  (Right (Left (SoapFault (#std SenderStdSoapFaultCode) "Server was unable to read request. ---> There is an error in XML document (4, 32). ---> The string 'dateTime' is not a valid AllXsd value.")))
+                  (Right (Left (SoapFault (#std SenderStdSoapFaultCode) "Server was unable to read request. ---> There is an error in XML document (4, 32). ---> The string 'dateTime' is not a valid AllXsd value." [] [SoapFaultReason (Just "en") "Server was unable to read request. ---> There is an error in XML document (4, 32). ---> The string 'dateTime' is not a valid AllXsd value."] Nothing Nothing (Just (Xml.Element (Xml.Name "Detail" (Just "http://www.w3.org/2003/05/soap-envelope") (Just "soap")) mempty [])))))
                   parsingResult
             ],
       testGroup "Fault on old SOAP Response" $
@@ -64,7 +65,7 @@ initTests = do
          in [ testCase "" $ do
                 assertEqual
                   ""
-                  (Right (Left (SoapFault (#std SenderStdSoapFaultCode) "XML syntax error")))
+                  (Right (Left (SoapFault (#std SenderStdSoapFaultCode) "XML syntax error" [] [SoapFaultReason Nothing "XML syntax error"] Nothing Nothing Nothing)))
                   parsingResult
             ],
       testGroup "Fault on old SOAP Response 2" $
@@ -74,7 +75,7 @@ initTests = do
          in [ testCase "" $ do
                 assertEqual
                   ""
-                  (Right (Left (SoapFault (#custom (UnnamespacedQName "E_NOSUBSCRIPTION")) "E_NOSUBSCRIPTION")))
+                  (Right (Left (SoapFault (#custom (UnnamespacedQName "E_NOSUBSCRIPTION")) "E_NOSUBSCRIPTION" [] [SoapFaultReason Nothing "E_NOSUBSCRIPTION"] Nothing Nothing (Just (Xml.Element "detail" mempty [Xml.NodeContent "E_NOSUBSCRIPTION"])))))
                   parsingResult
             ]
     ]

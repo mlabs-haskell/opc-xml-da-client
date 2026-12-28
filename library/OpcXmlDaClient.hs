@@ -190,5 +190,6 @@ instance Show Error where
         <> Text.unpack parsingError
     SoapError a ->
       "SOAP fault response with code: " <> show (#code a) <> ". "
+        <> (if null (#subcodes a) then "" else "Subcodes: " <> show (toList (#subcodes a)) <> ". ")
         <> "Reason: "
         <> Text.unpack (#reason a)
