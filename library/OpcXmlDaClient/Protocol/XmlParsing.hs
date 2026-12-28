@@ -559,64 +559,64 @@ stringContent = textContent
 -- |
 -- A binary logic value (true or false).
 booleanContent :: Content Bool
-booleanContent = attoparsedContent $ AttoparsecData.lenientParser
+booleanContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- An IEEE single-precision 32-bit floating point value.
 floatContent :: Content Float
-floatContent = attoparsedContent $ fmap realToFrac $ AttoparsecData.lenientParser @Double
+floatContent = attoparsedContent XmlSchemaValuesAttoparsec.float
 
 -- |
 -- An IEEE double-precision 64-bit floating point value.
 doubleContent :: Content Double
-doubleContent = attoparsedContent $ AttoparsecData.lenientParser
+doubleContent = attoparsedContent XmlSchemaValuesAttoparsec.double
 
 -- |
 -- A fixed-point decimal value with arbitrary precision.
 -- Application development environments impose practical limitations on the precision supported by this type. XML-DA compliant applications must support at least the range supported by the VT_CY type.
 decimalContent :: Content Scientific
-decimalContent = attoparsedContent $ AttoparsecData.lenientParser
+decimalContent = attoparsedContent XmlSchemaValuesAttoparsec.decimal
 
 -- |
 -- A 64-bit signed integer value.
 longContent :: Content Int64
-longContent = attoparsedContent $ AttoparsecData.lenientParser
+longContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- A 32-bit signed integer value.
 intContent :: Content Int32
-intContent = attoparsedContent $ AttoparsecData.lenientParser
+intContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- A 16-bit signed integer value.
 shortContent :: Content Int16
-shortContent = attoparsedContent $ AttoparsecData.lenientParser
+shortContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- An 8-bit signed integer value.
 -- Note this differs from the definition of ‘byte’ used in most programming laguages.
 byteContent :: Content Int8
-byteContent = attoparsedContent $ AttoparsecData.lenientParser
+byteContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- A 64-bit unsigned integer value.
 unsignedLongContent :: Content Word64
-unsignedLongContent = attoparsedContent $ AttoparsecData.lenientParser
+unsignedLongContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- A 32-bit unsigned integer value.
 unsignedIntContent :: Content Word32
-unsignedIntContent = attoparsedContent $ AttoparsecData.lenientParser
+unsignedIntContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- A 16-bit unsigned integer value.
 unsignedShortContent :: Content Word16
-unsignedShortContent = attoparsedContent $ AttoparsecData.lenientParser
+unsignedShortContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- An 8-bit unsigned integer value.
 unsignedByteContent :: Content Word8
-unsignedByteContent = attoparsedContent $ AttoparsecData.lenientParser
+unsignedByteContent = attoparsedContent $ Atto.skipSpace *> AttoparsecData.lenientParser
 
 -- |
 -- A sequence of 8-bit values represented in XML with Base-64 Encoding.

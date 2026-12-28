@@ -9,6 +9,7 @@ import qualified Data.ByteString.Char8 as Char8
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Vector as Vector
+import qualified Data.Vector.Unboxed as Unboxed
 import OpcXmlDaClient.Base.Prelude hiding (Read)
 import qualified OpcXmlDaClient.Protocol.Namespaces as Ns
 import OpcXmlDaClient.Protocol.Types
@@ -24,7 +25,9 @@ tests =
   [ testGroup "dateTime" dateTimeTests,
     testGroup "nil" nilTests,
     testGroup "namespace scope of QNames" qNameTests,
-    testGroup "character data" commentTests
+    testGroup "character data" commentTests,
+    testGroup "floating point" floatTests,
+    testGroup "other primitives" numberTests
   ]
 
 -- * xsd:dateTime
@@ -134,6 +137,9 @@ nilTests =
         (fmap #value)
         [Just (ArrayOfAnyTypeValue [Nothing])]
         nilAnyTypeXml,
+    testCase "marker of an anyType element with surrounding whitespace" $
+      assertItems (fmap #value) [Just (ArrayOfAnyTypeValue [Nothing, Nothing])] $
+        itemXml "<Value xsi:type='o:ArrayOfAnyType'><anyType xsi:nil=' true '/><anyType xsi:nil=' 1 ' xsi:type='xsd:int'/></Value>",
     -- Behaviour deliberately left as is: with a stricter marker the first element would fail for lack of a type
     testCase "lenient marker of an anyType element" $
       assertItems (fmap #value) [Just (ArrayOfAnyTypeValue [Nothing, Nothing])] $
@@ -662,6 +668,81 @@ commentTests =
         itemXml "<Value xsi:type='xsd:string'>a<![CDATA[<b>]]>c</Value>"
   ]
 
+-- * Floating point
+
+floatTests :: [TestTree]
+floatTests =
+  [ testCase "INF, -INF and NaN" $ do
+      assertItems (fmap #value) [Just (DoubleValue (1 / 0)), Just (DoubleValue (-1 / 0)), Just (FloatValue (1 / 0)), Just (FloatValue (-1 / 0))] $
+        valuesXml [("double", "INF"), ("double", "-INF"), ("float", "INF"), ("float", "-INF")]
+      assertItems (fmap (fmap isNaNValue . #value)) [Just True, Just True] $
+        valuesXml [("double", "NaN"), ("float", "NaN")],
+    testCase "INF, -INF and NaN in arrays" $ do
+      assertItems (fmap #value) [Just (ArrayOfDoubleValue [1 / 0, 1.5, -1 / 0])] $
+        itemXml "<Value xsi:type='o:ArrayOfDouble'><double>INF</double><double>1.5</double><double> -INF </double></Value>"
+      assertItems (fmap #value) [Just (ArrayOfFloatValue [1 / 0, 1.5, -1 / 0])] $
+        itemXml "<Value xsi:type='o:ArrayOfFloat'><float>INF</float><float>1.5</float><float> -INF </float></Value>"
+      assertItems (fmap (fmap isNaNValue . #value)) [Just True] $
+        itemXml "<Value xsi:type='o:ArrayOfDouble'><double>NaN</double></Value>",
+    testCase "finite values" $
+      assertItems
+        (fmap #value)
+        (fmap (Just . DoubleValue) [1.5, 1.5, -1.5, 0.5, -0.5, 0.05, 1, 150, 1500, 0.15, 5.0e-324, 1.7976931348623157e308, 1 / 0, 1.5])
+        (valuesXml (fmap ((,) "double") ["1.5", "+1.5", "-1.5", ".5", "-.5", "+.5e-1", "1.", "1.5E2", "1.5e+3", "1.5e-1", "4.9e-324", "1.7976931348623157E308", "1e999", " 1.5\n"])),
+    testCase "finite values of float" $
+      assertItems
+        (fmap #value)
+        (fmap (Just . FloatValue) [0.1, 16777216, 3.4028235e38, 1 / 0, 0.5])
+        (valuesXml (fmap ((,) "float") ["0.1", "16777217", "3.4028235E38", "1e39", " .5 "])),
+    testCase "sign of zero" $ do
+      assertItems (fmap (fmap isNegativeZeroValue . #value)) [Just True, Just True, Just True, Just False, Just False] $
+        valuesXml [("double", "-0.0"), ("double", "-0"), ("float", "-0.0E1"), ("double", "0.0"), ("float", "+0")],
+    -- Reading only the leading number would silently give a wrong value
+    testCase "malformed values fail" $
+      traverse_ @[]
+        (assertFails . Xp.parseByteString XmlParsing.readResponse . valuesXml . pure)
+        ((,) <$> ["float", "double"] <*> malformedNumbers)
+  ]
+
+malformedNumbers :: [ByteString]
+malformedNumbers =
+  ["1.5x", "1,5", "1.5 2", "1e", "1e1.5", "1.5.2", "0x10", "1.#INF", "--1", "+-1", "-", ".", "-.", ".e1", "e1", "", " ", "+INF", "inf", "Infinity", "-NaN", "INFx"]
+
+isNaNValue :: Value -> Bool
+isNaNValue = \case
+  DoubleValue x -> isNaN x
+  FloatValue x -> isNaN x
+  ArrayOfDoubleValue x -> Unboxed.all isNaN x
+  _ -> False
+
+isNegativeZeroValue :: Value -> Bool
+isNegativeZeroValue = \case
+  DoubleValue x -> isNegativeZero x
+  FloatValue x -> isNegativeZero x
+  _ -> False
+
+-- * Other primitives
+
+numberTests :: [TestTree]
+numberTests =
+  [ testCase "surrounding whitespace is ignored" $
+      assertItems
+        (fmap #value)
+        [Just (IntValue 5), Just (UnsignedByteValue 5), Just (DecimalValue 1.5), Just (BooleanValue True), Just (BooleanValue False)]
+        (valuesXml [("int", " 5 "), ("unsignedByte", "\n5"), ("decimal", " 1.5 "), ("boolean", " true "), ("boolean", " 0")]),
+    testCase "decimal without an integer part" $
+      assertItems
+        (fmap #value)
+        (fmap (Just . DecimalValue) [0.5, -0.5, 0.5])
+        (valuesXml (fmap ((,) "decimal") [".5", "-.5", "+.50"])),
+    -- Behaviour deliberately left as is: the text after a number is ignored
+    testCase "text after an integer or a decimal is ignored" $
+      assertItems
+        (fmap #value)
+        [Just (IntValue 5), Just (DecimalValue 1.5)]
+        (valuesXml [("int", "5.0"), ("decimal", "1.5x")])
+  ]
+
 -- * Helpers
 
 utcTime :: String -> UTCTime
@@ -745,6 +826,14 @@ parseInner parser element =
 assertInner :: (Eq a, Show a) => Either Text a -> Xp.Element a -> ByteString -> Assertion
 assertInner expected parser =
   assertEqual "" expected . parseInner parser
+
+-- | A read response with an item for each of the values, given as XML Schema type and text.
+valuesXml :: [(ByteString, ByteString)] -> ByteString
+valuesXml values =
+  readXml ("<RItemList>" <> foldMap item values <> "</RItemList>")
+  where
+    item (type_, text) =
+      "<Items><Value xsi:type='xsd:" <> type_ <> "'>" <> text <> "</Value></Items>"
 
 -- | A response of the given name with the given content and OPC as the default namespace.
 opcXml :: ByteString -> ByteString -> ByteString
