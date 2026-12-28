@@ -74,7 +74,7 @@ subscriptionPolledRefreshResponse =
     join $
       childrenByName $ do
         _subscriptionPolledRefreshResult <- optional $ byName (Just Ns.opc) "SubscriptionPolledRefreshResult" $ replyBase
-        _invalidServerSubHandles <- VectorUtil.many $ byName (Just Ns.opc) "InvalidServerSubHandles" $ children $ contentNode $ textContent
+        _invalidServerSubHandles <- VectorUtil.many $ byName (Just Ns.opc) "InvalidServerSubHandles" $ contentElement textContent
         _rItemList <- VectorUtil.many $ byName (Just Ns.opc) "RItemList" $ subscribePolledRefreshReplyItemList
         _errors <- VectorUtil.many $ byName (Just Ns.opc) "OPCError" $ opcError
         return $
@@ -86,7 +86,7 @@ subscriptionCancelResponse :: Element (Either SoapFault SubscriptionCancelRespon
 subscriptionCancelResponse =
   opcResponse "SubscriptionCancelResponse" $
     childrenByName $ do
-      _clientRequestHandle <- optional $ byName (Just Ns.opc) "ClientRequestHandle" $ children $ contentNode $ textContent
+      _clientRequestHandle <- optional $ byName (Just Ns.opc) "ClientRequestHandle" $ contentElement textContent
       return $ SubscriptionCancelResponse _clientRequestHandle
 
 browseResponse :: Element (Either SoapFault BrowseResponse)
@@ -283,7 +283,7 @@ opcError =
       _id <- byName Nothing "ID" $ adaptedQNameContent
       return $
         childrenByName $ do
-          _text <- optional $ byName (Just Ns.opc) "Text" $ children $ contentNode $ textContent
+          _text <- optional $ byName (Just Ns.opc) "Text" $ contentElement textContent
           return $ OpcError _text _id
 
 itemValue :: Element ItemValue
@@ -298,7 +298,7 @@ itemValue =
       _resultId <- optional $ byName Nothing "ResultID" $ adaptedQNameContent
       return $ do
         childrenByName $ do
-          _diagnosticInfo <- optional $ byName (Just Ns.opc) "DiagnosticInfo" $ children $ contentNode $ textContent
+          _diagnosticInfo <- optional $ byName (Just Ns.opc) "DiagnosticInfo" $ contentElement textContent
           _value <- optional $ byName (Just Ns.opc) "Value" $ value
           _opcQuality <- optional $ byName (Just Ns.opc) "Quality" $ opcQuality
           return (ItemValue _diagnosticInfo _value _opcQuality _valueTypeQualifier _itemPath _itemName _clientItemHandle _timestamp _resultId)
@@ -326,12 +326,12 @@ value = do
                 "unsignedInt" -> primitive #unsignedInt unsignedIntContent
                 "unsignedShort" -> primitive #unsignedShort unsignedShortContent
                 "unsignedByte" -> primitive #unsignedByte unsignedByteContent
-                "base64Binary" -> primitive #base64Binary base64BinaryContent
+                "base64Binary" -> return $ fmap #base64Binary $ contentElementOrFirstText base64BinaryContent base64BinaryContent
                 "dateTime" -> primitive #dateTime dateTimeContent
                 "time" -> primitive #time timeContent
                 "date" -> primitive #date dateContent
-                "duration" -> primitive #duration durationContent
-                "QName" -> primitive #qName adaptedQNameContent
+                "duration" -> return $ fmap #duration $ contentElementOrFirstText durationContent durationContent
+                "QName" -> return $ fmap #qName $ children $ contentNode adaptedQNameContent
                 _ -> fail $ "Unexpected XSD type: " <> show _typeName
               else
                 if _typeNs == Ns.opc
@@ -365,9 +365,9 @@ value = do
           Nothing -> nonStandard (UnnamespacedQName _typeName)
   where
     primitive constructor contentParser =
-      return $ fmap constructor $ children $ contentNode contentParser
+      return $ fmap constructor $ contentElement contentParser
     arrayOfPrimitive elementName constructor contentParser =
-      return $ fmap constructor $ childrenByName $ VectorUtil.many $ byName (Just Ns.opc) elementName $ children $ contentNode contentParser
+      return $ fmap constructor $ childrenByName $ VectorUtil.many $ byName (Just Ns.opc) elementName $ contentElement contentParser
     nonStandard _type =
       return $
         fmap (#nonStandard . ValueNonStandard _type) childNodes
@@ -384,10 +384,10 @@ serverStatus :: Element ServerStatus
 serverStatus =
   join $
     childrenByName $ do
-      _statusInfo <- optional $ byName (Just Ns.opc) "StatusInfo" $ children $ contentNode $ textContent
-      _vendorInfo <- optional $ byName (Just Ns.opc) "VendorInfo" $ children $ contentNode $ textContent
-      _supportedLocaleIds <- VectorUtil.many $ byName (Just Ns.opc) "SupportedLocaleIDs" $ children $ contentNode $ textContent
-      _supportedInterfaceVersions <- VectorUtil.many $ byName (Just Ns.opc) "SupportedInterfaceVersions" $ children $ contentNode $ textContent
+      _statusInfo <- optional $ byName (Just Ns.opc) "StatusInfo" $ contentElement textContent
+      _vendorInfo <- optional $ byName (Just Ns.opc) "VendorInfo" $ contentElement textContent
+      _supportedLocaleIds <- VectorUtil.many $ byName (Just Ns.opc) "SupportedLocaleIDs" $ contentElement textContent
+      _supportedInterfaceVersions <- VectorUtil.many $ byName (Just Ns.opc) "SupportedInterfaceVersions" $ contentElement textContent
       return $
         attributesByName $ do
           _startTime <- byName Nothing "StartTime" $ dateTimeContent
@@ -720,6 +720,48 @@ childNodes :: Element [Xml.Node]
 childNodes = do
   Xml.Element _ _ _nodes <- astElement
   return _nodes
+
+-- |
+-- Element with nothing but text as its content.
+--
+-- In contrast to @'children' . 'contentNode'@
+-- the text is not cut off at comments and processing instructions.
+-- Otherwise it is the same: the text extends up to the first child element,
+-- and it is an error, if there is an element in place of the text.
+contentElement :: Content a -> Element a
+contentElement _content = do
+  Xml.Element _name _attributes _nodes <- astElement
+  if all isData _nodes
+    then _parser
+    else
+      either (fail . Text.unpack) return $
+        parseElementAst _parser (Xml.Element _name _attributes (joinedText (filter isData _nodes)))
+  where
+    _parser = children $ contentNode _content
+    isData = \case
+      Xml.NodeComment _ -> False
+      Xml.NodeInstruction _ -> False
+      _ -> True
+    joinedText _nodes = case span isText _nodes of
+      ([], _) -> _nodes
+      (_textNodes, _otherNodes) -> Xml.NodeContent (nodesCharacterData _textNodes) : _otherNodes
+    isText = \case
+      Xml.NodeContent _ -> True
+      _ -> False
+
+-- |
+-- Same as 'contentElement', but when the whole text is malformed
+-- it settles for the part preceding any other node, parsing it with the second parser:
+-- @\<Value>QUJD\<!-- comment -->!\</Value>@.
+--
+-- That is how all the text used to be parsed.
+-- The second parser must only accept what used to be accepted,
+-- otherwise an error would turn into a wrong value.
+contentElementOrFirstText :: Content a -> Content a -> Element a
+contentElementOrFirstText _content _firstTextContent = do
+  _element <- astElement
+  either (const (children (contentNode _firstTextContent))) return $
+    parseElementAst (contentElement _content) _element
 
 -- |
 -- Concatenated text of the immediate children of an element.
