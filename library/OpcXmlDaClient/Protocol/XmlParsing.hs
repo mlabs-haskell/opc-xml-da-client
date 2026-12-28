@@ -18,8 +18,12 @@ import XmlParser
 
 -- * Responses
 
-opcResponse :: Text -> Element a -> Element (Either SoapFault a)
-opcResponse opcElementName opcElementParser = do
+-- |
+-- Response with either a fault or an OPC element of the given name in its body.
+--
+-- The parser of the OPC element is provided with the namespace scope of that element.
+scopedOpcResponse :: Text -> (NamespaceScope -> Element a) -> Element (Either SoapFault a)
+scopedOpcResponse opcElementName opcElementParser = do
   elementNameIsOneOf [(Just Ns.soapEnv2, "Envelope"), (Just Ns.soapEnv, "Envelope")]
   _scope <- extendedNamespaceScope emptyNamespaceScope
   childrenByName $
@@ -27,7 +31,7 @@ opcResponse opcElementName opcElementParser = do
       _scope <- extendedNamespaceScope _scope
       childrenByName $
         Left <$> bySoapEnvName "Fault" (soapFault _scope)
-          <|> Right <$> byName (Just Ns.opc) opcElementName opcElementParser
+          <|> Right <$> byOpcName _scope opcElementName opcElementParser
 
 getStatusResponse :: Element (Either SoapFault GetStatusResponse)
 getStatusResponse =
@@ -39,44 +43,44 @@ getStatusResponse =
 
 readResponse :: Element (Either SoapFault ReadResponse)
 readResponse =
-  opcResponse "ReadResponse" $
+  scopedOpcResponse "ReadResponse" $ \_scope ->
     childrenByName $ do
       _readResult <- optional $ byName (Just Ns.opc) "ReadResult" $ replyBase
-      _rItemList <- optional $ byName (Just Ns.opc) "RItemList" $ replyItemList
-      _errors <- VectorUtil.many $ byName (Just Ns.opc) "Errors" $ opcError
+      _rItemList <- optional $ byOpcName _scope "RItemList" scopedReplyItemList
+      _errors <- VectorUtil.many $ byOpcName _scope "Errors" scopedOpcError
       return $ ReadResponse _readResult _rItemList _errors
 
 writeResponse :: Element (Either SoapFault WriteResponse)
 writeResponse =
-  opcResponse "WriteResponse" $
+  scopedOpcResponse "WriteResponse" $ \_scope ->
     childrenByName $ do
       _writeResult <- optional $ byName (Just Ns.opc) "WriteResult" $ replyBase
-      _rItemList <- optional $ byName (Just Ns.opc) "RItemList" $ replyItemList
-      _errors <- VectorUtil.many $ byName (Just Ns.opc) "Errors" $ opcError
+      _rItemList <- optional $ byOpcName _scope "RItemList" scopedReplyItemList
+      _errors <- VectorUtil.many $ byOpcName _scope "Errors" scopedOpcError
       return $ WriteResponse _writeResult _rItemList _errors
 
 subscribeResponse :: Element (Either SoapFault SubscribeResponse)
 subscribeResponse =
-  opcResponse "SubscribeResponse" $
+  scopedOpcResponse "SubscribeResponse" $ \_scope ->
     join $
       attributesByName $ do
         _subHandle <- optional $ byName Nothing "ServerSubHandle" $ textContent
         return $
           childrenByName $ do
             _subscribeResult <- optional $ byName (Just Ns.opc) "SubscribeResult" $ replyBase
-            _rItemList <- optional $ byName (Just Ns.opc) "RItemList" $ subscribeReplyItemList
-            _errors <- VectorUtil.many $ byName (Just Ns.opc) "OPCError" $ opcError
+            _rItemList <- optional $ byOpcName _scope "RItemList" scopedSubscribeReplyItemList
+            _errors <- VectorUtil.many $ byOpcName _scope "OPCError" scopedOpcError
             return $ SubscribeResponse _subscribeResult _rItemList _errors _subHandle
 
 subscriptionPolledRefreshResponse :: Element (Either SoapFault SubscriptionPolledRefreshResponse)
 subscriptionPolledRefreshResponse =
-  opcResponse "SubscriptionPolledRefreshResponse" $
+  scopedOpcResponse "SubscriptionPolledRefreshResponse" $ \_scope ->
     join $
       childrenByName $ do
         _subscriptionPolledRefreshResult <- optional $ byName (Just Ns.opc) "SubscriptionPolledRefreshResult" $ replyBase
         _invalidServerSubHandles <- VectorUtil.many $ byName (Just Ns.opc) "InvalidServerSubHandles" $ contentElement textContent
-        _rItemList <- VectorUtil.many $ byName (Just Ns.opc) "RItemList" $ subscribePolledRefreshReplyItemList
-        _errors <- VectorUtil.many $ byName (Just Ns.opc) "OPCError" $ opcError
+        _rItemList <- VectorUtil.many $ byOpcName _scope "RItemList" scopedSubscribePolledRefreshReplyItemList
+        _errors <- VectorUtil.many $ byOpcName _scope "OPCError" scopedOpcError
         return $
           attributesByName $ do
             _dataBufferOverflow <- byName Nothing "DataBufferOverflow" booleanContent <|> pure False
@@ -91,12 +95,12 @@ subscriptionCancelResponse =
 
 browseResponse :: Element (Either SoapFault BrowseResponse)
 browseResponse =
-  opcResponse "BrowseResponse" $
+  scopedOpcResponse "BrowseResponse" $ \_scope ->
     join $
       childrenByName $ do
         _browseResult <- optional $ byName (Just Ns.opc) "BrowseResult" $ replyBase
-        _elements <- VectorUtil.many $ byName (Just Ns.opc) "Elements" $ browseElement
-        _errors <- VectorUtil.many $ byName (Just Ns.opc) "Errors" $ opcError
+        _elements <- VectorUtil.many $ byOpcName _scope "Elements" scopedBrowseElement
+        _errors <- VectorUtil.many $ byOpcName _scope "Errors" scopedOpcError
         return $
           attributesByName $ do
             _continuationPoint <- optional $ byName Nothing "ContinuationPoint" $ textContent
@@ -105,11 +109,11 @@ browseResponse =
 
 getPropertiesResponse :: Element (Either SoapFault GetPropertiesResponse)
 getPropertiesResponse =
-  opcResponse "GetPropertiesResponse" $
+  scopedOpcResponse "GetPropertiesResponse" $ \_scope ->
     childrenByName $ do
       _getPropertiesResult <- optional $ byName (Just Ns.opc) "GetPropertiesResult" $ replyBase
-      _propertiesList <- VectorUtil.many $ byName (Just Ns.opc) "PropertyLists" $ propertyReplyList
-      _errors <- VectorUtil.many $ byName (Just Ns.opc) "Errors" $ opcError
+      _propertiesList <- VectorUtil.many $ byOpcName _scope "PropertyLists" scopedPropertyReplyList
+      _errors <- VectorUtil.many $ byOpcName _scope "Errors" scopedOpcError
       return $ GetPropertiesResponse _getPropertiesResult _propertiesList _errors
 
 -- * SOAP faults
@@ -258,49 +262,49 @@ replyBase =
     _serverState <- byName Nothing "ServerState" serverStateContent
     return $ ReplyBase _rcvTime _replyTime _clientRequestHandle _revisedLocaleID _serverState
 
-subscribeReplyItemList :: Element SubscribeReplyItemList
-subscribeReplyItemList =
+scopedSubscribeReplyItemList :: NamespaceScope -> Element SubscribeReplyItemList
+scopedSubscribeReplyItemList _scope =
   join $
     attributesByName $ do
       _revisedSamplingRate <- optional $ byName Nothing "RevisedSamplingRate" $ attoparsedContent Atto.decimal
       return $ do
-        _items <- childrenByName $ VectorUtil.many $ byName (Just Ns.opc) "Items" $ subscribeItemValue
+        _items <- childrenByName $ VectorUtil.many $ byOpcName _scope "Items" scopedSubscribeItemValue
         return (SubscribeReplyItemList _items _revisedSamplingRate)
 
-subscribeItemValue :: Element SubscribeItemValue
-subscribeItemValue =
+scopedSubscribeItemValue :: NamespaceScope -> Element SubscribeItemValue
+scopedSubscribeItemValue _scope =
   join $
     attributesByName $ do
       _revisedSamplingRate <- optional $ byName Nothing "RevisedSamplingRate" $ attoparsedContent Atto.decimal
       return $ do
-        _itemValue <- childrenByName $ byName (Just Ns.opc) "ItemValue" $ itemValue
+        _itemValue <- childrenByName $ byOpcName _scope "ItemValue" scopedItemValue
         return (SubscribeItemValue _itemValue _revisedSamplingRate)
 
-opcError :: Element OpcError
-opcError =
+scopedOpcError :: NamespaceScope -> Element OpcError
+scopedOpcError _scope =
   join $
     attributesByName $ do
-      _id <- byName Nothing "ID" $ adaptedQNameContent
+      _id <- byName Nothing "ID" $ scopedQNameContent _scope
       return $
         childrenByName $ do
           _text <- optional $ byName (Just Ns.opc) "Text" $ contentElement textContent
           return $ OpcError _text _id
 
-itemValue :: Element ItemValue
-itemValue =
+scopedItemValue :: NamespaceScope -> Element ItemValue
+scopedItemValue _scope =
   join $
     attributesByName $ do
-      _valueTypeQualifier <- optional $ byName Nothing "ValueTypeQualifier" $ adaptedQNameContent
+      _valueTypeQualifier <- optional $ byName Nothing "ValueTypeQualifier" $ scopedQNameContent _scope
       _itemPath <- optional $ byName Nothing "ItemPath" $ textContent
       _itemName <- optional $ byName Nothing "ItemName" $ textContent
       _clientItemHandle <- optional $ byName Nothing "ClientItemHandle" $ textContent
       _timestamp <- optional $ byName Nothing "Timestamp" $ dateTimeContent
-      _resultId <- optional $ byName Nothing "ResultID" $ adaptedQNameContent
+      _resultId <- optional $ byName Nothing "ResultID" $ scopedQNameContent _scope
       return $ do
         childrenByName $ do
           _diagnosticInfo <- optional $ byName (Just Ns.opc) "DiagnosticInfo" $ contentElement textContent
           -- Both an absent and a nil Value give Nothing
-          _value <- fmap join $ optional $ byName (Just Ns.opc) "Value" $ nillableValue
+          _value <- fmap join $ optional $ byOpcName _scope "Value" nillableValue
           _opcQuality <- optional $ byName (Just Ns.opc) "Quality" $ opcQuality
           return (ItemValue _diagnosticInfo _value _opcQuality _valueTypeQualifier _itemPath _itemName _clientItemHandle _timestamp _resultId)
 
@@ -309,24 +313,49 @@ itemValue =
 --
 -- A nil element gives 'Nothing', regardless of its @xsi:type@ and content.
 -- Any marker besides @true@ and @1@ means that the element is not nil.
-nillableValue :: Element (Maybe Value)
-nillableValue = do
+nillableValue :: NamespaceScope -> Element (Maybe Value)
+nillableValue _scope = do
   _isNil <-
     attributesByName $
       -- Not "booleanContent", since that one takes anything starting with "t", "y" or "1" for true
       byName (Just Ns.xsi) "nil" (flip elem ["true", "1"] . Text.strip <$> textContent) <|> pure False
   if _isNil
     then return Nothing
-    else fmap Just value
+    else fmap Just $ scopedValue _scope
 
-value :: Element Value
-value = do
+-- |
+-- A value of the type specified in @xsi:type@.
+--
+-- Values of types from foreign namespaces are provided as non-standard.
+scopedValue :: NamespaceScope -> Element Value
+scopedValue _scope = do
+  (_type, _outerType) <-
+    attributesByName $
+      byName (Just Ns.xsi) "type" $
+        (,) <$> scopedQNameContent _scope <*> optional adaptedQNameContent
+  -- Types used to be resolved without regard for the default namespace and
+  -- the declarations on this very element, and what was not a standard type in that view
+  -- was provided as non-standard. So where the resolution now has a different outcome,
+  -- an unknown type or malformed content must not make the whole response fail.
+  if maybe False (/= _type) _outerType
+    then do
+      _element <- astElement
+      either (const (nonStandardValue _type)) return $
+        parseElementAst (typedValue False _scope) _element
+    else typedValue (isJust _outerType) _scope
+
+-- |
+-- The flag tells whether to settle for the text before a comment, if the whole text is malformed.
+-- That's how it used to be, so it is for the types that used to be recognized.
+-- For the others it would turn an error or a non-standard value into a wrong value.
+typedValue :: Bool -> NamespaceScope -> Element Value
+typedValue _settleForFirstText _scope = do
   join $
     attributesByName $
       byName (Just Ns.xsi) "type" $ do
-        (_typeNs, _typeName) <- qNameContent
-        case _typeNs of
-          Just _typeNs ->
+        _type <- scopedQNameContent _scope
+        case _type of
+          NamespacedQName _typeNs _typeName ->
             if _typeNs == Ns.xsd
               then case _typeName of
                 "string" -> primitive #string stringContent
@@ -342,12 +371,12 @@ value = do
                 "unsignedInt" -> primitive #unsignedInt unsignedIntContent
                 "unsignedShort" -> primitive #unsignedShort unsignedShortContent
                 "unsignedByte" -> primitive #unsignedByte unsignedByteContent
-                "base64Binary" -> return $ fmap #base64Binary $ contentElementOrFirstText base64BinaryContent base64BinaryContent
+                "base64Binary" -> return $ fmap #base64Binary $ contentElementOr base64BinaryContent base64BinaryContent
                 "dateTime" -> primitive #dateTime dateTimeContent
                 "time" -> primitive #time timeContent
                 "date" -> primitive #date dateContent
-                "duration" -> return $ fmap #duration $ contentElementOrFirstText durationContent durationContent
-                "QName" -> return $ fmap #qName $ children $ contentNode adaptedQNameContent
+                "duration" -> return $ fmap #duration $ contentElementOr durationContent durationContent
+                "QName" -> return $ fmap #qName $ contentElementOr (scopedQNameContent _scope) (qNameContent *> scopedQNameContent _scope)
                 _ -> fail $ "Unexpected XSD type: " <> show _typeName
               else
                 if _typeNs == Ns.opc
@@ -370,23 +399,31 @@ value = do
                         fmap #arrayOfAnyType $
                           childrenByName $
                             VectorUtil.many $
-                              byName (Just Ns.opc) "anyType" $ do
+                              byOpcName _scope "anyType" $ \_scope -> do
                                 _isNil <- attributesByName isNil
                                 if _isNil
                                   then return Nothing
-                                  else fmap Just $ value
+                                  else fmap Just $ scopedValue _scope
                     "OPCQuality" -> return $ fmap #opcQuality $ opcQuality
                     _ -> fail $ "Unexpected OPC type: " <> show _typeName
-                  else nonStandard (NamespacedQName _typeNs _typeName)
-          Nothing -> nonStandard (UnnamespacedQName _typeName)
+                  else nonStandard _type
+          UnnamespacedQName _ -> nonStandard _type
   where
+    contentElementOr :: Content a -> Content a -> Element a
+    contentElementOr _content _firstTextContent =
+      if _settleForFirstText
+        then contentElementOrFirstText _content _firstTextContent
+        else contentElement _content
     primitive constructor contentParser =
       return $ fmap constructor $ contentElement contentParser
     arrayOfPrimitive elementName constructor contentParser =
       return $ fmap constructor $ childrenByName $ VectorUtil.many $ byName (Just Ns.opc) elementName $ contentElement contentParser
-    nonStandard _type =
-      return $
-        fmap (#nonStandard . ValueNonStandard _type) childNodes
+    nonStandard =
+      return . nonStandardValue
+
+nonStandardValue :: QName -> Element Value
+nonStandardValue _type =
+  fmap (#nonStandard . ValueNonStandard _type) childNodes
 
 opcQuality :: Element OpcQuality
 opcQuality =
@@ -410,31 +447,31 @@ serverStatus =
           _productVersion <- optional $ byName Nothing "ProductVersion" $ textContent
           return $ ServerStatus _statusInfo _vendorInfo _supportedLocaleIds _supportedInterfaceVersions _startTime _productVersion
 
-replyItemList :: Element ReplyItemList
-replyItemList =
+scopedReplyItemList :: NamespaceScope -> Element ReplyItemList
+scopedReplyItemList _scope =
   join $
     childrenByName $ do
-      _items <- VectorUtil.many $ byName (Just Ns.opc) "Items" $ itemValue
+      _items <- VectorUtil.many $ byOpcName _scope "Items" scopedItemValue
       return $
         attributesByName $ do
           _reserved <- optional $ byName Nothing "Reserved" $ textContent
           return $ ReplyItemList _items _reserved
 
-subscribePolledRefreshReplyItemList :: Element SubscribePolledRefreshReplyItemList
-subscribePolledRefreshReplyItemList =
+scopedSubscribePolledRefreshReplyItemList :: NamespaceScope -> Element SubscribePolledRefreshReplyItemList
+scopedSubscribePolledRefreshReplyItemList _scope =
   join $
     childrenByName $ do
-      _items <- VectorUtil.many $ byName (Just Ns.opc) "Items" $ itemValue
+      _items <- VectorUtil.many $ byOpcName _scope "Items" scopedItemValue
       return $
         attributesByName $ do
           _subscriptionHandle <- optional $ byName Nothing "SubscriptionHandle" $ textContent
           return $ SubscribePolledRefreshReplyItemList _items _subscriptionHandle
 
-browseElement :: Element BrowseElement
-browseElement =
+scopedBrowseElement :: NamespaceScope -> Element BrowseElement
+scopedBrowseElement _scope =
   join $
     childrenByName $ do
-      _properties <- VectorUtil.many $ byName (Just Ns.opc) "Properties" $ itemProperty
+      _properties <- VectorUtil.many $ byOpcName _scope "Properties" scopedItemProperty
       return $
         attributesByName $ do
           _name <- optional $ byName Nothing "Name" textContent
@@ -444,31 +481,31 @@ browseElement =
           _hasChildren <- byName Nothing "HasChildren" booleanContent
           return $ BrowseElement _properties _name _itemPath _itemName _isItem _hasChildren
 
-itemProperty :: Element ItemProperty
-itemProperty =
+scopedItemProperty :: NamespaceScope -> Element ItemProperty
+scopedItemProperty _scope =
   join $
     childrenByName $ do
       -- Both an absent and a nil Value give Nothing
-      _value <- fmap join $ optional $ byName (Just Ns.opc) "Value" $ nillableValue
+      _value <- fmap join $ optional $ byOpcName _scope "Value" nillableValue
       return $
         attributesByName $ do
-          _name <- byName Nothing "Name" adaptedQNameContent
+          _name <- byName Nothing "Name" $ scopedQNameContent _scope
           _description <- optional $ byName Nothing "Description" textContent
           _itemPath <- optional $ byName Nothing "ItemPath" textContent
           _itemName <- optional $ byName Nothing "ItemName" textContent
-          _resultId <- optional $ byName Nothing "ResultID" adaptedQNameContent
+          _resultId <- optional $ byName Nothing "ResultID" $ scopedQNameContent _scope
           return $ ItemProperty _value _name _description _itemPath _itemName _resultId
 
-propertyReplyList :: Element PropertyReplyList
-propertyReplyList = do
+scopedPropertyReplyList :: NamespaceScope -> Element PropertyReplyList
+scopedPropertyReplyList _scope = do
   join $
     childrenByName $ do
-      _properties <- VectorUtil.many $ byName (Just Ns.opc) "Properties" $ itemProperty
+      _properties <- VectorUtil.many $ byOpcName _scope "Properties" scopedItemProperty
       return $
         attributesByName $ do
           _itemPath <- optional $ byName Nothing "ItemPath" $ textContent
           _itemName <- optional $ byName Nothing "ItemName" $ textContent
-          _resultId <- optional $ byName Nothing "ResultID" $ adaptedQNameContent
+          _resultId <- optional $ byName Nothing "ResultID" $ scopedQNameContent _scope
           return $ PropertyReplyList _properties _itemPath _itemName _resultId
 
 -- * Content
@@ -610,6 +647,9 @@ durationContent = attoparsedContent XmlSchemaValuesAttoparsec.duration
 -- An XML qualified name comprising of a name and a namespace.
 -- The name must be a valid XML element name and the namespace must be a valid URI.
 -- QNames are equal only if the name and the namespace are equal.
+--
+-- Disregards the default namespace and the declarations on the very element, which the content belongs to.
+-- See 'scopedQNameContent' for the parser that does not.
 adaptedQNameContent :: Content QName
 adaptedQNameContent =
   qNameContent <&> \(ns, name) -> case ns of
@@ -643,6 +683,66 @@ arrayOfAnyType elementParser =
             else do
               _type <- xsiType
               return $ childrenByName $ fmap Just $ elementParser _type
+
+-- * Parsers without a scope
+
+-- $
+-- For parsing the elements on their own.
+-- They do not see a default namespace declared on an ancestor, only one declared on the very element.
+-- Prefixes declared on the ancestors are resolved, with one exception:
+-- when a value element itself redeclares the prefix of its @xsi:type@,
+-- or declares the default namespace, which an unprefixed @xsi:type@ belongs to,
+-- prefixes from the ancestors are not available in its content, so the value may end up non-standard.
+
+-- |
+-- Provide a parser with a scope of nothing but the declarations on the element itself.
+inOwnScope :: (NamespaceScope -> Element a) -> Element a
+inOwnScope _parser =
+  extendedNamespaceScope emptyNamespaceScope >>= _parser
+
+opcResponse :: Text -> Element a -> Element (Either SoapFault a)
+opcResponse _opcElementName _opcElementParser =
+  scopedOpcResponse _opcElementName (const _opcElementParser)
+
+subscribeReplyItemList :: Element SubscribeReplyItemList
+subscribeReplyItemList =
+  inOwnScope scopedSubscribeReplyItemList
+
+subscribeItemValue :: Element SubscribeItemValue
+subscribeItemValue =
+  inOwnScope scopedSubscribeItemValue
+
+opcError :: Element OpcError
+opcError =
+  inOwnScope scopedOpcError
+
+itemValue :: Element ItemValue
+itemValue =
+  inOwnScope scopedItemValue
+
+value :: Element Value
+value =
+  inOwnScope scopedValue
+
+replyItemList :: Element ReplyItemList
+replyItemList =
+  inOwnScope scopedReplyItemList
+
+subscribePolledRefreshReplyItemList :: Element SubscribePolledRefreshReplyItemList
+subscribePolledRefreshReplyItemList =
+  inOwnScope scopedSubscribePolledRefreshReplyItemList
+
+browseElement :: Element BrowseElement
+browseElement =
+  inOwnScope scopedBrowseElement
+
+itemProperty :: Element ItemProperty
+itemProperty =
+  inOwnScope scopedItemProperty
+
+propertyReplyList :: Element PropertyReplyList
+propertyReplyList =
+  inOwnScope scopedPropertyReplyList
 
 -- * Namespace scope
 
@@ -709,13 +809,18 @@ resolvedQName (NamespaceScope declarations) input =
     isNameChar x = x /= ':' && (not (isSpace x) || x == '\x1680')
 
 -- |
--- Content, such as the value of an attribute, interpreted as QName in the provided scope.
+-- An XML qualified name comprising of a name and a namespace.
+-- QNames are equal only if the name and the namespace are equal.
 --
+-- Interprets content, such as the value of an attribute, in the provided scope.
 -- The scope must be that of the element, which the content belongs to:
 -- see 'extendedNamespaceScope'.
+--
+-- Prefixes missing in the scope are left to \"xml-parser\", which knows those declared on the ancestors.
+-- That only matters when the scope does not start at the root: see 'inOwnScope'.
 scopedQNameContent :: NamespaceScope -> Content QName
-scopedQNameContent =
-  refinedContent . resolvedQName
+scopedQNameContent _scope =
+  refinedContent (resolvedQName _scope) <|> adaptedQNameContent
 
 -- |
 -- Element with QName as its content, given the scope of its parent.
@@ -798,6 +903,13 @@ nodesQNameText =
 nodesCharacterData :: [Xml.Node] -> Text
 nodesCharacterData _nodes =
   Text.concat [_text | Xml.NodeContent _text <- _nodes]
+
+-- |
+-- Look up an element of the OPC namespace, given the namespace scope of its parent.
+-- The parser of the element is provided with the scope of the element itself.
+byOpcName :: NamespaceScope -> Text -> (NamespaceScope -> Element a) -> ByName Element a
+byOpcName _parentScope _name _parser =
+  byName (Just Ns.opc) _name $ extendedNamespaceScope _parentScope >>= _parser
 
 -- |
 -- A workaround for the fact that OPC uses a non-standard URI for the SOAP ENV

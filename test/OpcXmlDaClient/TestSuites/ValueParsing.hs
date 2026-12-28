@@ -6,6 +6,8 @@ module OpcXmlDaClient.TestSuites.ValueParsing where
 
 import qualified Data.Attoparsec.Text as Atto
 import qualified Data.ByteString.Char8 as Char8
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 import qualified Data.Vector as Vector
 import OpcXmlDaClient.Base.Prelude hiding (Read)
 import qualified OpcXmlDaClient.Protocol.Namespaces as Ns
@@ -21,6 +23,7 @@ tests :: [TestTree]
 tests =
   [ testGroup "dateTime" dateTimeTests,
     testGroup "nil" nilTests,
+    testGroup "namespace scope of QNames" qNameTests,
     testGroup "character data" commentTests
   ]
 
@@ -118,9 +121,10 @@ nilTests =
     testCase "xsi:nil=true with xsi:type=xsd:string" $
       assertNilItem nilStringXml,
     testCase "xsi:nil=true in an ItemProperty value" $
+      -- The unprefixed property names belong to the default namespace.
       assertEqual
         ""
-        (Right (Right [[(UnnamespacedQName "value", Nothing), (UnnamespacedQName "scanRate", Just (FloatValue 100))]]))
+        (Right (Right [[(NamespacedQName Ns.opc "value", Nothing), (NamespacedQName Ns.opc "scanRate", Just (FloatValue 100))]]))
         ( (fmap . fmap)
             (fmap (fmap (\p -> (#name p, #value p)) . Vector.toList . #properties) . Vector.toList . #propertyLists)
             (Xp.parseByteString XmlParsing.getPropertiesResponse nilPropertyXml)
@@ -182,6 +186,335 @@ nilMarkersXml markers =
     item marker =
       "<Items><Value xsi:type='xsd:int' xsi:nil='" <> marker <> "'>5</Value></Items>"
 
+-- * QNames in xsi:type
+
+qNameTests :: [TestTree]
+qNameTests =
+  [ testCase "prefix xsd declared on the Envelope" $
+      assertItems (fmap #value) [Just (IntValue 5)] prefixOnEnvelopeXml,
+    testCase "prefix xsd declared on the Value element" $
+      assertItems (fmap #value) [Just (IntValue 5)] xsdOnValueXml,
+    testCase "prefix xsi declared on the Value element" $
+      assertItems (fmap #value) [Just (IntValue 5)] xsiOnValueXml,
+    testCase "prefixes xsi and xsd declared on the Value element" $
+      assertItems (fmap #value) [Just (IntValue 5)] xsdAndXsiOnValueXml,
+    -- In xsi:type an unprefixed name belongs to the default namespace.
+    testCase "unprefixed ArrayOfInt under the default OPC namespace" $
+      assertItems (fmap #value) [Just (ArrayOfIntValue [7])] unprefixedArrayOfIntXml,
+    testCase "unprefixed int under the default XML Schema namespace" $
+      assertItems (fmap #value) [Just (IntValue 5)] unprefixedXsdIntXml,
+    -- Here the name is {OPC}int, which is not xsd:int and not a type we know.
+    -- The namespace used to be lost: UnnamespacedQName "int".
+    testCase "unprefixed int under the default OPC namespace is not xsd:int" $
+      assertItems (fmap nonStandardType) [Just (NamespacedQName Ns.opc "int")] unprefixedIntUnderOpcXml,
+    testCase "prefix xsd declared on RItemList" $
+      assertItems (fmap #value) [Just (IntValue 5)] $
+        readXml "<RItemList xmlns:s='http://www.w3.org/2001/XMLSchema'><Items><Value xsi:type='s:int'>5</Value></Items></RItemList>",
+    testCase "prefix xsd declared on Items" $
+      assertItems (fmap #value) [Just (IntValue 5)] $
+        readXml "<RItemList><Items xmlns:s='http://www.w3.org/2001/XMLSchema'><Value xsi:type='s:int'>5</Value></Items></RItemList>",
+    testCase "declarations on an item do not leak into the next one" $
+      assertFails . Xp.parseByteString XmlParsing.readResponse $
+        readXml "<RItemList><Items xmlns:s='http://www.w3.org/2001/XMLSchema'/><Items><Value xsi:type='s:int'>5</Value></Items></RItemList>",
+    testCase "prefix rebound on Value" $
+      assertItems (fmap #value) [Just (IntValue 5)] $
+        itemXml "<Value xmlns:o='http://www.w3.org/2001/XMLSchema' xsi:type='o:int'>5</Value>",
+    testCase "prefix rebound from XML Schema on Value" $
+      assertItems (fmap nonStandardType) [Just (NamespacedQName "urn:other" "int")] $
+        itemXml "<Value xmlns:xsd='urn:other' xsi:type='xsd:int'>5</Value>",
+    testCase "undeclared prefix fails" $
+      assertFails . Xp.parseByteString XmlParsing.readResponse $
+        itemXml "<Value xsi:type='absent:int'>5</Value>",
+    testCase "prefix declared on an anyType element" $
+      assertItems (fmap #value) [Just (ArrayOfAnyTypeValue [Just (IntValue 5), Nothing, Just (StringValue "a")])] $
+        itemXml
+          "<Value xsi:type='o:ArrayOfAnyType'>\
+          \<anyType xmlns:s='http://www.w3.org/2001/XMLSchema' xsi:type='s:int'>5</anyType>\
+          \<anyType xsi:nil='true'/>\
+          \<o:anyType xmlns='http://www.w3.org/2001/XMLSchema' xsi:type='string'>a</o:anyType>\
+          \</Value>",
+    testCase "unprefixed OPCQuality under the default OPC namespace" $
+      assertItems (fmap #value) [Just (OpcQualityValue (OpcQuality #bad #none 0))] $
+        itemXml "<Value xsi:type='OPCQuality' QualityField='bad'/>",
+    testCase "undeclared default namespace leaves the type unnamespaced" $
+      assertItems (fmap nonStandardType) [Just (UnnamespacedQName "int")] $
+        itemXml "<o:Value xmlns='' xsi:type='int'>5</o:Value>",
+    -- These types used to be taken for non-standard ones, whatever the content was.
+    testCase "unknown or malformed value of a type with the default namespace or a locally declared prefix is non-standard" $
+      assertItems
+        (fmap nonStandardType)
+        [ Just (NamespacedQName Ns.opc "Custom"),
+          Just (NamespacedQName Ns.xsd "anyURI"),
+          Just (NamespacedQName Ns.opc "ArrayOfInt"),
+          Just (NamespacedQName Ns.xsd "int"),
+          Just (NamespacedQName Ns.xsd "int")
+        ]
+        $ readXml
+          "<RItemList>\
+          \<Items><Value xsi:type='Custom'>a</Value></Items>\
+          \<Items><o:Value xmlns='http://www.w3.org/2001/XMLSchema' xsi:type='anyURI'>a</o:Value></Items>\
+          \<Items><Value xsi:type='ArrayOfInt'><int>a</int></Value></Items>\
+          \<Items><o:Value xmlns='http://www.w3.org/2001/XMLSchema' xsi:type='int'>a</o:Value></Items>\
+          \<Items xmlns:p='urn:other'><Value xmlns:p='http://www.w3.org/2001/XMLSchema' xsi:type='p:int'>a</Value></Items>\
+          \</RItemList>",
+    -- Used to be taken for xsd:string
+    testCase "prefix rebound from XML Schema to OPC on Value, giving an unknown type" $
+      assertItems (fmap nonStandardType) [Just (NamespacedQName Ns.opc "string")] $
+        itemXml "<Value xmlns:xsd='http://opcfoundation.org/webservices/XMLDA/1.0/' xsi:type='xsd:string'>a</Value>",
+    testCase "unknown or malformed value of a type with a prefix from an ancestor fails" $
+      assertItemsFail
+        [ "<Value xsi:type='o:ArrayOfInt'><int>a</int></Value>",
+          "<Value xsi:type='xsd:int'>a</Value>",
+          "<Value xsi:type='o:Custom'>a</Value>",
+          "<Value xsi:type='xsd:anyURI'>a</Value>"
+        ],
+    testCase "QName attributes of an item: prefix declared on the element" $
+      assertItems
+        (fmap (\item -> (#resultId item, #valueTypeQualifier item)))
+        [(Just (NamespacedQName "urn:vendor" "E_CUSTOM"), Just (NamespacedQName "urn:vendor" "T"))]
+        (readXml "<RItemList><Items xmlns:v='urn:vendor' ResultID='v:E_CUSTOM' ValueTypeQualifier='v:T'/></RItemList>"),
+    testCase "QName attributes of an item: default namespace" $
+      assertItems
+        (fmap (\item -> (#resultId item, #valueTypeQualifier item)))
+        [(Just (NamespacedQName Ns.opc "E_FAIL"), Just (NamespacedQName Ns.opc "ArrayOfInt"))]
+        (readXml "<RItemList><Items ResultID='E_FAIL' ValueTypeQualifier='ArrayOfInt'/></RItemList>"),
+    testCase "QName attributes: no default namespace" $
+      assertEqual
+        ""
+        (Right (Right ([Just (UnnamespacedQName "E_FAIL")], [UnnamespacedQName "E_FAIL"])))
+        ( (fmap . fmap)
+            (\r -> (fmap #resultId (itemsOf r), fmap #id (Vector.toList (#errors r))))
+            ( Xp.parseByteString XmlParsing.readResponse $
+                bodyXml "<o:ReadResponse><o:RItemList><o:Items ResultID='E_FAIL'/></o:RItemList><o:Errors ID='E_FAIL'/></o:ReadResponse>"
+            )
+        ),
+    testCase "ID of OPCError: prefix declared on the element and default namespace" $
+      assertRead
+        (fmap #id . Vector.toList . #errors)
+        [NamespacedQName "urn:vendor" "E_CUSTOM", NamespacedQName Ns.opc "E_FAIL"]
+        (readXml "<Errors xmlns:v='urn:vendor' ID='v:E_CUSTOM'/><Errors ID='E_FAIL'/>"),
+    testCase "Name and ResultID of properties: prefix declared on the element and default namespace" $
+      assertEqual
+        ""
+        ( Right
+            ( Right
+                [ ( Just (NamespacedQName "urn:list" "E_LIST"),
+                    [ (NamespacedQName "urn:vendor" "custom", Just (NamespacedQName "urn:list" "E_CUSTOM")),
+                      (NamespacedQName Ns.opc "value", Just (NamespacedQName Ns.opc "E_FAIL"))
+                    ]
+                  )
+                ]
+            )
+        )
+        ( (fmap . fmap)
+            (fmap (\l -> (#resultId l, fmap (\p -> (#name p, #resultId p)) (Vector.toList (#properties l)))) . Vector.toList . #propertyLists)
+            ( Xp.parseByteString XmlParsing.getPropertiesResponse $
+                bodyXml
+                  "<GetPropertiesResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>\
+                  \<PropertyLists xmlns:l='urn:list' ResultID='l:E_LIST'>\
+                  \<Properties xmlns:v='urn:vendor' Name='v:custom' ResultID='l:E_CUSTOM'/>\
+                  \<Properties Name='value' ResultID='E_FAIL'/>\
+                  \</PropertyLists></GetPropertiesResponse>"
+            )
+        ),
+    testCase "Properties of a browse element: prefix declared on Elements" $
+      assertEqual
+        ""
+        (Right (Right [[(NamespacedQName "urn:vendor" "custom", Just (IntValue 5))]]))
+        ( (fmap . fmap)
+            (fmap (fmap (\p -> (#name p, #value p)) . Vector.toList . #properties) . Vector.toList . #elements)
+            ( Xp.parseByteString XmlParsing.browseResponse $
+                bodyXml
+                  "<BrowseResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>\
+                  \<Elements xmlns:v='urn:vendor' xmlns:s='http://www.w3.org/2001/XMLSchema' IsItem='true' HasChildren='false'>\
+                  \<Properties Name='v:custom'><Value xsi:type='s:int'>5</Value></Properties>\
+                  \</Elements></BrowseResponse>"
+            )
+        ),
+    testCase "Subscribe response: prefix declared on ItemValue" $
+      assertEqual
+        ""
+        (Right (Right (Just [Just (IntValue 5)])))
+        ( (fmap . fmap)
+            (fmap (fmap (#value . #itemValue) . Vector.toList . #items) . #rItemList)
+            ( Xp.parseByteString XmlParsing.subscribeResponse $
+                bodyXml
+                  "<SubscribeResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'><RItemList><Items>\
+                  \<ItemValue xmlns:s='http://www.w3.org/2001/XMLSchema'><Value xsi:type='s:int'>5</Value></ItemValue>\
+                  \</Items></RItemList></SubscribeResponse>"
+            )
+        ),
+    testCase "Polled refresh response: prefix declared on RItemList" $
+      assertEqual
+        ""
+        (Right (Right [[Just (IntValue 5)]]))
+        ( (fmap . fmap)
+            (fmap (fmap #value . Vector.toList . #items) . Vector.toList . #rItemList)
+            ( Xp.parseByteString XmlParsing.subscriptionPolledRefreshResponse $
+                bodyXml
+                  "<SubscriptionPolledRefreshResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>\
+                  \<RItemList xmlns:s='http://www.w3.org/2001/XMLSchema'><Items><Value xsi:type='s:int'>5</Value></Items></RItemList>\
+                  \</SubscriptionPolledRefreshResponse>"
+            )
+        ),
+    testGroup "namespace declared at a single level" $
+      flip fmap qNamesByLevel $ \(name, result) ->
+        testCase name $ assertEqual "" (Right (Right [NamespacedQName "urn:vendor" "a"])) result,
+    testCase "xsd:QName value: prefix from an ancestor, from Value and default namespace" $
+      assertItems
+        (fmap #value)
+        [ Just (QNameValue (NamespacedQName Ns.xsd "int")),
+          Just (QNameValue (NamespacedQName "urn:vendor" "a")),
+          Just (QNameValue (NamespacedQName Ns.opc "a"))
+        ]
+        $ readXml
+          "<RItemList>\
+          \<Items><Value xsi:type='xsd:QName'>xsd:int</Value></Items>\
+          \<Items><Value xmlns:v='urn:vendor' xsi:type='xsd:QName'> v:a </Value></Items>\
+          \<Items><Value xsi:type='xsd:QName'>a</Value></Items>\
+          \</RItemList>",
+    testGroup "parsers of inner elements used on their own" innerParserTests
+  ]
+
+-- | They only know the default namespace, if it is declared on the very element.
+innerParserTests :: [TestTree]
+innerParserTests =
+  [ testCase "value: prefix from an ancestor" $ do
+      assertInner (Right (IntValue 5)) XmlParsing.value "<o:Value xsi:type='xsd:int'>5</o:Value>"
+      assertInner (Right (ArrayOfAnyTypeValue [Just (IntValue 5)])) XmlParsing.value $
+        "<o:Value xsi:type='o:ArrayOfAnyType'><o:anyType xsi:type='xsd:int'>5</o:anyType></o:Value>"
+      assertInner (Right (QNameValue (NamespacedQName Ns.xsd "int"))) XmlParsing.value $
+        "<o:Value xsi:type='xsd:QName'>xsd:int</o:Value>",
+    testCase "value: non-standard type with a prefix from an ancestor" $
+      assertInner (Right (NamespacedQName "urn:custom" "Foo")) (nonStandardType <$> XmlParsing.value) $
+        "<o:Value xsi:type='c:Foo'><c:child/></o:Value>",
+    testCase "value: prefix declared on the element" $ do
+      assertInner (Right (IntValue 5)) XmlParsing.value "<o:Value xmlns:s='http://www.w3.org/2001/XMLSchema' xsi:type='s:int'>5</o:Value>"
+      -- The innermost declaration wins
+      assertInner (Right (IntValue 5)) XmlParsing.value "<o:Value xmlns:c='http://www.w3.org/2001/XMLSchema' xsi:type='c:int'>5</o:Value>",
+    testCase "value: default namespace declared on the element" $
+      assertInner (Right (ArrayOfIntValue [5])) XmlParsing.value $
+        "<Value xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/' xsi:type='ArrayOfInt'><int>5</int></Value>",
+    testCase "value: undeclared prefix fails" $
+      case parseInner XmlParsing.value "<o:Value xsi:type='nope:int'>5</o:Value>" of
+        Left _ -> return ()
+        Right x -> assertFailure ("Parsed as " <> show x),
+    testCase "the others: prefix from an ancestor" $ do
+      let a = NamespacedQName "urn:custom" "a"
+          item = "<o:Items ResultID='c:a'><o:Value xsi:type='xsd:int'>5</o:Value></o:Items>"
+          property = "<o:Properties Name='c:a'><o:Value xsi:type='xsd:int'>5</o:Value></o:Properties>"
+          itemResult x = (#value x, #resultId x)
+          propertyResult x = (#value x, #name x)
+          five = Just (IntValue 5)
+      assertInner (Right a) (#id <$> XmlParsing.opcError) "<o:Errors ID='c:a'/>"
+      assertInner (Right (five, Just a)) (itemResult <$> XmlParsing.itemValue) item
+      assertInner (Right [(five, Just a)]) (fmap itemResult . Vector.toList . #items <$> XmlParsing.replyItemList) $
+        "<o:RItemList>" <> item <> "</o:RItemList>"
+      assertInner (Right [(five, Just a)]) (fmap itemResult . Vector.toList . #items <$> XmlParsing.subscribePolledRefreshReplyItemList) $
+        "<o:RItemList>" <> item <> "</o:RItemList>"
+      assertInner (Right (five, Just a)) (itemResult . #itemValue <$> XmlParsing.subscribeItemValue) $
+        "<o:Items><o:ItemValue ResultID='c:a'><o:Value xsi:type='xsd:int'>5</o:Value></o:ItemValue></o:Items>"
+      assertInner (Right [five]) (fmap (#value . #itemValue) . Vector.toList . #items <$> XmlParsing.subscribeReplyItemList) $
+        "<o:RItemList><o:Items><o:ItemValue><o:Value xsi:type='xsd:int'>5</o:Value></o:ItemValue></o:Items></o:RItemList>"
+      assertInner (Right (five, a)) (propertyResult <$> XmlParsing.itemProperty) property
+      assertInner (Right [(five, a)]) (fmap propertyResult . Vector.toList . #properties <$> XmlParsing.propertyReplyList) $
+        "<o:PropertyLists>" <> property <> "</o:PropertyLists>"
+      assertInner (Right [(five, a)]) (fmap propertyResult . Vector.toList . #properties <$> XmlParsing.browseElement) $
+        "<o:Elements IsItem='true' HasChildren='false'>" <> property <> "</o:Elements>",
+    testCase "opcResponse with a parser without a scope" $
+      assertEqual "" (Right (Right (NamespacedQName "urn:custom" "a"))) $
+        Xp.parseByteString (XmlParsing.opcResponse "Errors" (#id <$> XmlParsing.opcError)) $
+          bodyXml "<Errors xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/' xmlns:c='urn:custom' ID='c:a'/>"
+  ]
+  where
+    nonStandardType = \case
+      NonStandardValue x -> #type x
+      _ -> UnnamespacedQName "standard"
+
+-- |
+-- For every path from a response to an element with a QName and for every element on that path:
+-- the QNames found in a document, where their prefix is declared on that element only,
+-- and the same with a default namespace instead of the prefix.
+--
+-- Responses to GetStatus and SubscriptionCancel do not contain QNames.
+qNamesByLevel :: [(TestName, Either Text (Either SoapFault [QName]))]
+qNamesByLevel =
+  fold @[]
+    [ foldMap @[]
+        (levels XmlParsing.readResponse (\r -> foldMap (foldMap itemQNames . #items) (#rItemList r) <> foldMap errorQNames (#errors r)))
+        [ [("ReadResponse", ""), ("RItemList", ""), ("Items", ""), qNameValue],
+          [("ReadResponse", ""), ("RItemList", ""), ("Items", ""), ("Value", "xsi:type='o:ArrayOfAnyType'"), ("anyType", "xsi:type='xsd:QName'")],
+          [("ReadResponse", ""), ("Errors", "ID='v:a'")]
+        ],
+      foldMap @[]
+        (levels XmlParsing.writeResponse (\r -> foldMap (foldMap itemQNames . #items) (#rItemList r) <> foldMap errorQNames (#errors r)))
+        [ [("WriteResponse", ""), ("RItemList", ""), ("Items", "ResultID='v:a'")],
+          [("WriteResponse", ""), ("Errors", "ID='v:a'")]
+        ],
+      foldMap @[]
+        (levels XmlParsing.subscribeResponse (\r -> foldMap (foldMap (itemQNames . #itemValue) . #items) (#rItemList r) <> foldMap errorQNames (#errors r)))
+        [ [("SubscribeResponse", ""), ("RItemList", ""), ("Items", ""), ("ItemValue", ""), qNameValue],
+          [("SubscribeResponse", ""), ("OPCError", "ID='v:a'")]
+        ],
+      foldMap @[]
+        (levels XmlParsing.subscriptionPolledRefreshResponse (\r -> foldMap (foldMap itemQNames . #items) (#rItemList r) <> foldMap errorQNames (#errors r)))
+        [ [("SubscriptionPolledRefreshResponse", ""), ("RItemList", ""), ("Items", ""), qNameValue],
+          [("SubscriptionPolledRefreshResponse", ""), ("OPCError", "ID='v:a'")]
+        ],
+      foldMap @[]
+        (levels XmlParsing.browseResponse (\r -> foldMap (foldMap propertyQNames . #properties) (#elements r) <> foldMap errorQNames (#errors r)))
+        [ [("BrowseResponse", ""), ("Elements", "IsItem='true' HasChildren='false'"), ("Properties", "Name='v:a'")],
+          [("BrowseResponse", ""), ("Errors", "ID='v:a'")]
+        ],
+      foldMap @[]
+        (levels XmlParsing.getPropertiesResponse (\r -> foldMap (\l -> maybeToList (#resultId l) <> foldMap propertyQNames (#properties l)) (#propertyLists r) <> foldMap errorQNames (#errors r)))
+        [ [("GetPropertiesResponse", ""), ("PropertyLists", "ResultID='v:a'")],
+          [("GetPropertiesResponse", ""), ("PropertyLists", ""), ("Properties", "Name='o:value'"), qNameValue],
+          [("GetPropertiesResponse", ""), ("Errors", "ID='v:a'")]
+        ]
+    ]
+  where
+    qNameValue = ("Value", "xsi:type='xsd:QName'")
+    itemQNames :: ItemValue -> [QName]
+    itemQNames item = maybeToList (#resultId item) <> foldMap valueQNames (#value item)
+    errorQNames :: OpcError -> [QName]
+    errorQNames opcError = [#id opcError]
+    -- Without the name, unless it's the one we are looking for
+    propertyQNames :: ItemProperty -> [QName]
+    propertyQNames property =
+      filter (/= NamespacedQName Ns.opc "value") [#name property] <> foldMap valueQNames (#value property)
+    valueQNames :: Value -> [QName]
+    valueQNames = \case
+      QNameValue name -> [name]
+      ArrayOfAnyTypeValue elements -> foldMap (foldMap valueQNames) elements
+      _ -> []
+    levels ::
+      Xp.Element (Either SoapFault response) ->
+      (response -> [QName]) ->
+      [(String, String)] ->
+      [(TestName, Either Text (Either SoapFault [QName]))]
+    levels parser qNames path =
+      [ ( intercalate "/" (fmap fst path) <> ": " <> kind <> " on " <> fst (path !! level),
+          (fmap . fmap) qNames $
+            Xp.parseByteString parser $
+              bodyXml $ TextEncoding.encodeUtf8 $ adapted $ fromString $ nestedXml level path
+        )
+        | level <- [0 .. length path - 1],
+          (kind, adapted) <-
+            [ ("prefix", id),
+              ("default namespace", Text.replace "v:a" "a" . Text.replace "xmlns:v=" "xmlns=")
+            ]
+      ]
+    nestedXml :: Int -> [(String, String)] -> String
+    nestedXml level = \case
+      [] -> "v:a"
+      (name, attributes) : descendants ->
+        "<o:" <> name <> " " <> attributes <> (if level == 0 then " xmlns:v='urn:vendor'" else "") <> ">"
+          <> nestedXml (level - 1) descendants
+          <> "</o:"
+          <> name
+          <> ">"
+
 -- * Comments inside text
 
 commentTests :: [TestTree]
@@ -210,6 +543,9 @@ commentTests =
     testCase "comment inside a dateTime value" $
       assertItems (fmap #value) [Just (DateTimeValue (utcTime "2024-05-01 12:00:00 UTC"))] $
         itemXml "<Value xsi:type='xsd:dateTime'>2024-05-01<!-- c -->T12:00:00Z</Value>",
+    testCase "comment inside a QName value" $
+      assertItems (fmap #value) [Just (QNameValue (NamespacedQName Ns.xsd "int"))] $
+        itemXml "<Value xsi:type='xsd:QName'>xsd<!-- c -->:int</Value>",
     testCase "comments inside array elements" $
       assertItems (fmap #value) [Just (ArrayOfIntValue [12, 34])] $
         itemXml "<Value xsi:type='o:ArrayOfInt'><int>1<!-- c -->2</int><!-- c --><int><?pi?>34</int></Value>",
@@ -278,12 +614,34 @@ commentTests =
           \<Items><Value xsi:type='xsd:QName'>xsd:int<!-- c -->:a</Value></Items>\
           \<Items><Value xsi:type='xsd:int'>12<!-- c -->a</Value></Items>\
           \</RItemList>",
+    testCase "malformed QName with a locally declared prefix fails" $
+      assertItemsFail
+        ["<Value xmlns:v='urn:vendor' xsi:type='xsd:QName'>v:a<!-- c -->:b</Value>"],
     testCase "comment inside a duration" $
       assertItems (fmap #value) [Just (DurationValue (Duration True (CalendarDiffTime 0 86400)))] $
         itemXml "<Value xsi:type='xsd:duration'>P1<!-- c -->D</Value>",
     testCase "malformed text after a comment in a duration is ignored" $
       assertItems (fmap #value) [Just (DurationValue (Duration True (CalendarDiffTime 0 86400)))] $
         itemXml "<Value xsi:type='xsd:duration'>P1D<!-- c -->junk</Value>",
+    testCase "malformed text after a comment fails, if the type has a locally declared prefix" $
+      assertItemsFail
+        [ "<Value xmlns:s='http://www.w3.org/2001/XMLSchema' xsi:type='s:base64Binary'>QUJD<!-- c -->!</Value>",
+          "<Value xmlns:s='http://www.w3.org/2001/XMLSchema' xsi:type='s:duration'>P1D<!-- c -->junk</Value>",
+          "<Value xmlns:s='http://www.w3.org/2001/XMLSchema' xsi:type='s:QName'>xsd:int<!-- c -->:a</Value>"
+        ],
+    testCase "malformed text after a comment is not lost, if the type has the default namespace" $
+      assertItems
+        (fmap nonStandardType)
+        [ Just (NamespacedQName Ns.xsd "base64Binary"),
+          Just (NamespacedQName Ns.xsd "duration"),
+          Just (NamespacedQName Ns.xsd "QName")
+        ]
+        $ readXml
+          "<RItemList>\
+          \<Items><o:Value xmlns='http://www.w3.org/2001/XMLSchema' xsi:type='base64Binary'>QUJD<!-- c -->!</o:Value></Items>\
+          \<Items><o:Value xmlns='http://www.w3.org/2001/XMLSchema' xsi:type='duration'>P1D<!-- c -->junk</o:Value></Items>\
+          \<Items><o:Value xmlns='http://www.w3.org/2001/XMLSchema' xsi:type='QName'>xsd:int<!-- c -->:a</o:Value></Items>\
+          \</RItemList>",
     testCase "comments inside handles" $ do
       assertEqual
         ""
@@ -332,6 +690,12 @@ assertItems project = assertRead (project . itemsOf)
 itemsOf :: ReadResponse -> [ItemValue]
 itemsOf = maybe [] (Vector.toList . #items) . #rItemList
 
+-- | Name of the type of a non-standard value.
+nonStandardType :: ItemValue -> Maybe QName
+nonStandardType item = case #value item of
+  Just (NonStandardValue (ValueNonStandard name _)) -> Just name
+  _ -> Nothing
+
 -- | The first item has no value, everything else is intact.
 assertNilItem :: ByteString -> Assertion
 assertNilItem =
@@ -371,6 +735,16 @@ itemXml element =
 readXml :: ByteString -> ByteString
 readXml =
   opcXml "ReadResponse"
+
+-- | Parse an element, which has all the common prefixes and "c" declared on its parent.
+parseInner :: Xp.Element a -> ByteString -> Either Text a
+parseInner parser element =
+  Xp.parseByteString (Xp.children (Xp.elementNode parser)) $
+    "<r xmlns:o='http://opcfoundation.org/webservices/XMLDA/1.0/' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:c='urn:custom'>" <> element <> "</r>"
+
+assertInner :: (Eq a, Show a) => Either Text a -> Xp.Element a -> ByteString -> Assertion
+assertInner expected parser =
+  assertEqual "" expected . parseInner parser
 
 -- | A response of the given name with the given content and OPC as the default namespace.
 opcXml :: ByteString -> ByteString -> ByteString
@@ -700,6 +1074,131 @@ untypedTextValueXml =
       "      <RItemList>",
       "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
       "          <Value>abc</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+prefixOnEnvelopeXml :: ByteString
+prefixOnEnvelopeXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+xsdOnValueXml :: ByteString
+xsdOnValueXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xmlns:xsd='http://www.w3.org/2001/XMLSchema' xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+xsiOnValueXml :: ByteString
+xsiOnValueXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+xsdAndXsiOnValueXml :: ByteString
+xsdAndXsiOnValueXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1'>",
+      "          <Value xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xsi:type='xsd:int'>5</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+unprefixedArrayOfIntXml :: ByteString
+unprefixedArrayOfIntXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:type='ArrayOfInt'><int>7</int></Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+unprefixedXsdIntXml :: ByteString
+unprefixedXsdIntXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns='http://www.w3.org/2001/XMLSchema' xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <o:ReadResponse xmlns:o='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <o:RItemList>",
+      "        <o:Items ItemName='Name1'>",
+      "          <o:Value xsi:type='int'>5</o:Value>",
+      "        </o:Items>",
+      "      </o:RItemList>",
+      "    </o:ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+unprefixedIntUnderOpcXml :: ByteString
+unprefixedIntUnderOpcXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:type='int'>5</Value>",
       "        </Items>",
       "      </RItemList>",
       "    </ReadResponse>",
