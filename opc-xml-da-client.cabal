@@ -46,6 +46,7 @@ common shared-settings
     vector-instances ^>=3.4,
     xml-conduit >=1.9.1.1 && <1.11,
     xml-parser >=0.1.1,
+    xml-types >=0.3 && <0.4,
 
 library
   import: shared-settings
@@ -87,6 +88,7 @@ test-suite test
     OpcXmlDaClient.TestSuites.Mocking
     OpcXmlDaClient.TestSuites.Protocol
     OpcXmlDaClient.TestSuites.Protocol.Pcap
+    OpcXmlDaClient.TestSuites.RequestEncoding
     OpcXmlDaClient.TestSuites.XmlSchemaValues
     OpcXmlDaClient.XmlBuilder
     OpcXmlDaClient.XmlBuilder.Identified

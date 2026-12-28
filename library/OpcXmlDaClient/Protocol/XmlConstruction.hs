@@ -12,6 +12,7 @@ where
 
 import qualified Data.ByteString.Base64 as Base64
 import Data.Base64.Types (extractBase64)
+import qualified Data.Scientific as Scientific
 import qualified Data.Vector.Generic as Gv
 import OpcXmlDaClient.Base.Prelude hiding (Read, read)
 import qualified OpcXmlDaClient.Protocol.Namespaces as Ns
@@ -228,11 +229,11 @@ valueElement elementName x =
           Just x ->
             X.elementNode $ valueElement "anyType" x
           Nothing ->
-            X.elementNode $ X.element (opcQName "anyType") [(xsiQName "isNil", "true")] []
+            X.elementNode $ X.element (opcQName "anyType") [(xsiQName "nil", "true")] []
     OpcQualityValue x ->
       X.element
         (opcQName elementName)
-        ((xsiQName "type", X.qNameContent "OPCQuality") : opcQualityAttributes x)
+        ((xsiQName "type", X.qNameContent (opcQName "OPCQuality")) : opcQualityAttributes x)
         []
     NonStandardValue (ValueNonStandard a b) -> element (qNameQName a) (fmap X.astNode b)
   where
@@ -420,13 +421,45 @@ booleanContent :: Bool -> X.Content
 booleanContent = X.textContent . bool "false" "true"
 
 floatContent :: Float -> X.Content
-floatContent = shownContent
+floatContent = ieeeContent
 
 doubleContent :: Double -> X.Content
-doubleContent = shownContent
+doubleContent = ieeeContent
 
+-- |
+-- Lexical form of @xsd:float@ and @xsd:double@.
+-- It differs from 'show' in the spelling of the infinities
+-- (XML Schema Part 2, sections 3.2.4.1 and 3.2.5.1).
+ieeeContent :: (RealFloat a, Show a) => a -> X.Content
+ieeeContent x
+  | isInfinite x = if x > 0 then "INF" else "-INF"
+  | otherwise = shownContent x
+
+-- |
+-- @xsd:decimal@ has no exponent notation (XML Schema Part 2, section 3.2.3.1),
+-- which 'show' uses for small and big numbers.
+-- The fixed notation is exact.
+--
+-- Its length however grows with the exponent, which the caller does not pay for
+-- in memory: the response parser accepts @1e1000000000@,
+-- which in fixed notation takes a gigabyte.
+-- So values with a base 10 exponent beyond 'maxFixedExponent' in either direction
+-- have no practical @xsd:decimal@ lexical form
+-- and are written in the non-conformant exponent notation of 'show',
+-- leaving it to the server to reject them.
 decimalContent :: Scientific -> X.Content
-decimalContent = shownContent
+decimalContent x
+  | exponent10 > maxFixedExponent || exponent10 < negate maxFixedExponent = shownContent x
+  | otherwise = X.textContent (fromString (Scientific.formatScientific Scientific.Fixed Nothing x))
+  where
+    exponent10 = Scientific.base10Exponent x
+
+-- |
+-- Far beyond the precision of the decimal types of OPC servers
+-- (@VT_CY@, .NET @decimal@) and the range of an IEEE double,
+-- while keeping a value at about 10 kB.
+maxFixedExponent :: Int
+maxFixedExponent = 10000
 
 longContent :: Int64 -> X.Content
 longContent = shownContent
