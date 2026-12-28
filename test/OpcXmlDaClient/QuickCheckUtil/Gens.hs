@@ -5,7 +5,7 @@ import Data.Time
 import qualified Data.Time.Calendar.OrdinalDate as Time
 import Data.Time.Clock.System
 import qualified Data.Time.LocalTime as Time
-import OpcXmlDaClient.Base.Prelude hiding (choose, optional)
+import OpcXmlDaClient.Base.Prelude hiding (optional)
 import Test.QuickCheck
 
 -- * General
