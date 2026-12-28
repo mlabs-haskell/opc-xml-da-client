@@ -1,6 +1,7 @@
 module Main where
 
 import OpcXmlDaClient.Base.Prelude
+import qualified OpcXmlDaClient.TestSuites.HttpBinding as HttpBindingSuite
 import qualified OpcXmlDaClient.TestSuites.Mocking as MockingSuite
 import qualified OpcXmlDaClient.TestSuites.Protocol as ProtocolSuite
 import qualified OpcXmlDaClient.TestSuites.RequestEncoding as RequestEncodingSuite
@@ -15,6 +16,7 @@ main =
     =<< sequence
       [ testGroup "Protocol" <$> ProtocolSuite.initTests,
         pure $ testGroup "XML Schema" XmlSchemaValuesSuite.tests,
+        pure $ testGroup "HTTP binding" HttpBindingSuite.tests,
         pure $ testGroup "Request encoding" RequestEncodingSuite.tests,
         testGroup "Mocking server interactions" <$> MockingSuite.initTests
       ]
