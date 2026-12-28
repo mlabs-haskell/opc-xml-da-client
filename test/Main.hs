@@ -8,7 +8,6 @@ import qualified OpcXmlDaClient.TestSuites.RequestEncoding as RequestEncodingSui
 import qualified OpcXmlDaClient.TestSuites.XmlSchemaValues as XmlSchemaValuesSuite
 import Test.QuickCheck.Instances ()
 import Test.Tasty
-import Test.Tasty.HUnit
 
 main :: IO ()
 main =
