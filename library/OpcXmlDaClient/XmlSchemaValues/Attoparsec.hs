@@ -9,6 +9,7 @@ where
 import qualified Attoparsec.Data as Ad
 import Data.Attoparsec.Text
 import qualified Data.Text as Text
+import Data.Time (LocalTime (..), localTimeToUTC, utc)
 import qualified Data.Time.Format.ISO8601 as Iso8601
 import OpcXmlDaClient.Base.Prelude
 import OpcXmlDaClient.XmlSchemaValues.Types
@@ -17,9 +18,23 @@ import qualified OpcXmlDaClient.XmlSchemaValues.Util.TimeMath as TimeMath
 -- |
 -- XML Schema dateTime.
 --
+-- The timezone is optional. A value without one is interpreted as UTC.
+-- This is an assumption: OPC XML-DA timestamps are UTC by convention,
+-- whereas XML Schema leaves such values \"local\" to an unstated zone.
+--
+-- Consumes the whole input, ignoring surrounding whitespace.
+--
 -- https://www.w3.org/TR/xmlschema-2/#dateTime
 dateTime :: Parser UTCTime
-dateTime = Ad.utcTimeInISO8601
+dateTime = do
+  skipSpace
+  _day <- Ad.dayInISO8601
+  char 'T'
+  _timeOfDay <- Ad.timeOfDayInISO8601
+  _timeZone <- optional Ad.timeZoneInISO8601
+  skipSpace
+  endOfInput
+  return $ localTimeToUTC (fromMaybe utc _timeZone) (LocalTime _day _timeOfDay)
 
 -- |
 -- XML Schema time.

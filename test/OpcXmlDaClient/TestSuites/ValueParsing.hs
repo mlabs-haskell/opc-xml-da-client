@@ -4,12 +4,14 @@
 -- How values in successful responses are parsed.
 module OpcXmlDaClient.TestSuites.ValueParsing where
 
+import qualified Data.Attoparsec.Text as Atto
 import qualified Data.ByteString.Char8 as Char8
 import qualified Data.Vector as Vector
 import OpcXmlDaClient.Base.Prelude hiding (Read)
 import qualified OpcXmlDaClient.Protocol.Namespaces as Ns
 import OpcXmlDaClient.Protocol.Types
 import qualified OpcXmlDaClient.Protocol.XmlParsing as XmlParsing
+import qualified OpcXmlDaClient.XmlSchemaValues.Attoparsec as XmlSchemaValuesAttoparsec
 import OpcXmlDaClient.XmlSchemaValues.Types
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -17,7 +19,89 @@ import qualified XmlParser as Xp
 
 tests :: [TestTree]
 tests =
-  [ testGroup "character data" commentTests
+  [ testGroup "dateTime" dateTimeTests,
+    testGroup "character data" commentTests
+  ]
+
+-- * xsd:dateTime
+
+-- Reading a value without a timezone as UTC is an assumption. XML Schema leaves
+-- the zone of such a value undetermined, and a server may well mean its local time.
+
+dateTimeTests :: [TestTree]
+dateTimeTests =
+  [ testCase "parser: no timezone is read as UTC" $
+      parsesAs "2024-05-01 12:00:00 UTC" "2024-05-01T12:00:00",
+    testCase "parser: no timezone, 3 fractional digits" $
+      parsesAs "2024-05-01 12:00:00.123 UTC" "2024-05-01T12:00:00.123",
+    testCase "parser: no timezone, 7 fractional digits (.NET)" $
+      parsesAs "2024-05-01 12:00:00.1234567 UTC" "2024-05-01T12:00:00.1234567",
+    testCase "response: item Timestamp with 7 fractional digits and no timezone" $
+      assertItems
+        (fmap #timestamp)
+        [Just (utcTime "2024-05-01 11:59:59.1234567 UTC")]
+        sevenDigitTimestampXml,
+    testCase "response: zone-less RcvTime and ReplyTime" $
+      assertRead
+        (fmap (\r -> (#rcvTime r, #replyTime r)) . #readResult)
+        (Just (utcTime "2024-05-01 12:00:00 UTC", utcTime "2024-05-01 12:00:01 UTC"))
+        zonelessReplyBaseXml,
+    testCase "response: zone-less item Timestamp" $
+      assertItems
+        (fmap #timestamp)
+        [Just (utcTime "2024-05-01 11:59:59 UTC")]
+        zonelessTimestampXml,
+    testCase "response: zone-less StartTime in GetStatusResponse" $
+      assertEqual
+        ""
+        (Right (Right (Just (utcTime "2024-05-01 08:00:00 UTC"))))
+        ((fmap . fmap) (fmap #startTime . #status) (Xp.parseByteString XmlParsing.getStatusResponse zonelessStartTimeXml)),
+    testCase "response: zone-less xsd:dateTime value" $
+      assertItems
+        (fmap #value)
+        [Just (DateTimeValue (utcTime "2024-05-01 12:00:00.123 UTC"))]
+        zonelessDateTimeValueXml,
+    testCase "response: zone-less element in ArrayOfDateTime" $
+      assertItems
+        (fmap #value)
+        [ Just
+            ( ArrayOfDateTimeValue
+                [utcTime "2024-05-01 12:00:00 UTC", utcTime "2024-05-01 13:00:00 UTC"]
+            )
+        ]
+        zonelessArrayOfDateTimeXml,
+    testCase "parser: Z" $
+      parsesAs "2024-05-01 12:00:00 UTC" "2024-05-01T12:00:00Z",
+    testCase "parser: +02:00" $
+      parsesAs "2024-05-01 10:00:00 UTC" "2024-05-01T12:00:00+02:00",
+    testCase "parser: -05:30" $
+      parsesAs "2024-05-01 17:30:00 UTC" "2024-05-01T12:00:00-05:30",
+    testCase "response: offsets in RcvTime and Timestamp" $
+      assertRead
+        (\r -> (fmap #rcvTime (#readResult r), fmap #timestamp (itemsOf r)))
+        (Just (utcTime "2024-05-01 12:00:00 UTC"), [Just (utcTime "2024-05-01 11:59:59 UTC")])
+        offsetTimesXml,
+    -- Dropping the malformed timezone would silently give a wrong time
+    testCase "parser: malformed timezone +1:00 is rejected" $
+      rejects "2024-05-01T12:00:00+1:00",
+    testCase "response: malformed timezone +1:00 fails the whole response" $
+      assertFails
+        (Xp.parseByteString XmlParsing.readResponse malformedZoneXml),
+    testCase "parser: trailing junk after Z is rejected" $
+      rejects "2024-05-01T12:00:00Zjunk",
+    testCase "response: trailing junk after Z fails the whole response" $
+      assertFails
+        (Xp.parseByteString XmlParsing.readResponse junkAfterZoneXml),
+    testCase "parser: surrounding whitespace is ignored" $
+      parsesAs "2024-05-01 12:00:00 UTC" " 2024-05-01T12:00:00 \n",
+    -- Behaviour deliberately left as is: XML Schema allows 24:00:00, meaning 00:00:00 of the next day
+    testCase "parser: 24:00:00 is rejected" $
+      rejects "2024-05-01T24:00:00Z",
+    -- Behaviour deliberately left as is: XML Schema allows these years, but they are of little relevance
+    testCase "parser: negative year is rejected" $
+      rejects "-0001-05-01T12:00:00Z",
+    testCase "parser: year above 9999 is rejected" $
+      rejects "10000-05-01T12:00:00Z"
   ]
 
 -- * Comments inside text
@@ -99,6 +183,7 @@ commentTests =
     testCase "malformed text after a comment in a dateTime fails" $
       assertItemsFail
         [ "<Value xsi:type='xsd:dateTime'>2024-05-01T12:00:00<!-- c -->+1:00</Value>",
+          "<Value xsi:type='xsd:dateTime'>2024-05-01T12:00:00Z<!-- c -->junk</Value>",
           "<Value xsi:type='o:ArrayOfDateTime'><dateTime>2024-05-01T12:00:00<!-- c -->+1:00</dateTime></Value>"
         ],
     -- Behaviour deliberately left as is for these types, so that no response starts failing
@@ -145,6 +230,16 @@ commentTests =
 
 utcTime :: String -> UTCTime
 utcTime = read
+
+parsesAs :: String -> Text -> Assertion
+parsesAs expected input =
+  assertEqual "" (Right (utcTime expected)) (Atto.parseOnly XmlSchemaValuesAttoparsec.dateTime input)
+
+rejects :: Text -> Assertion
+rejects input =
+  case Atto.parseOnly XmlSchemaValuesAttoparsec.dateTime input of
+    Left _ -> return ()
+    Right time -> assertFailure ("Parsed as " <> show time)
 
 assertRead :: (Eq a, Show a) => (ReadResponse -> a) -> a -> ByteString -> Assertion
 assertRead project expected input =
@@ -193,6 +288,164 @@ bodyXml content =
     [ "<?xml version='1.0' encoding='UTF-8'?>",
       "<e:Envelope xmlns:o='http://opcfoundation.org/webservices/XMLDA/1.0/' xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
       "<e:Body>" <> content <> "</e:Body>",
+      "</e:Envelope>"
+    ]
+
+zonelessReplyBaseXml :: ByteString
+zonelessReplyBaseXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00' ReplyTime='2024-05-01T12:00:01' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:type='xsd:int'>1234</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+zonelessTimestampXml :: ByteString
+zonelessTimestampXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59'>",
+      "          <Value xsi:type='xsd:int'>1234</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+sevenDigitTimestampXml :: ByteString
+sevenDigitTimestampXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59.1234567'>",
+      "          <Value xsi:type='xsd:int'>1234</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+zonelessStartTimeXml :: ByteString
+zonelessStartTimeXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <GetStatusResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <GetStatusResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <Status StartTime='2024-05-01T08:00:00'/>",
+      "    </GetStatusResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+zonelessDateTimeValueXml :: ByteString
+zonelessDateTimeValueXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Z'>",
+      "          <Value xsi:type='xsd:dateTime'>2024-05-01T12:00:00.123</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+zonelessArrayOfDateTimeXml :: ByteString
+zonelessArrayOfDateTimeXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:o='http://opcfoundation.org/webservices/XMLDA/1.0/' xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1'>",
+      "          <Value xsi:type='o:ArrayOfDateTime'><dateTime>2024-05-01T12:00:00Z</dateTime><dateTime>2024-05-01T13:00:00</dateTime></Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+offsetTimesXml :: ByteString
+offsetTimesXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T14:00:00+02:00' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T06:29:59-05:30'>",
+      "          <Value xsi:type='xsd:int'>1234</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+junkAfterZoneXml :: ByteString
+junkAfterZoneXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59Zjunk'>",
+      "          <Value xsi:type='xsd:int'>1234</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
+      "</e:Envelope>"
+    ]
+
+malformedZoneXml :: ByteString
+malformedZoneXml =
+  Char8.unlines
+    [ "<?xml version='1.0' encoding='UTF-8'?>",
+      "<e:Envelope xmlns:e='http://www.w3.org/2003/05/soap-envelope' xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+      "  <e:Body>",
+      "    <ReadResponse xmlns='http://opcfoundation.org/webservices/XMLDA/1.0/'>",
+      "      <ReadResult RcvTime='2024-05-01T12:00:00Z' ReplyTime='2024-05-01T12:00:01Z' ServerState='running'/>",
+      "      <RItemList>",
+      "        <Items ItemName='Name1' Timestamp='2024-05-01T11:59:59+1:00'>",
+      "          <Value xsi:type='xsd:int'>1234</Value>",
+      "        </Items>",
+      "      </RItemList>",
+      "    </ReadResponse>",
+      "  </e:Body>",
       "</e:Envelope>"
     ]
 
