@@ -15,6 +15,11 @@ soapEnv2 :: Text =
 soapEnc :: Text =
   "http://schemas.xmlsoap.org/soap/encoding/"
 
+-- |
+-- Namespace, which the \"xml\" prefix is always bound to.
+xml :: Text =
+  "http://www.w3.org/XML/1998/namespace"
+
 xsi :: Text =
   "http://www.w3.org/2001/XMLSchema-instance"
 

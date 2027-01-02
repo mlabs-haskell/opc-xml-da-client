@@ -6,7 +6,6 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as B8
 import Data.ByteString.Internal (c2w)
 import qualified Data.ByteString.Lazy as BL
-import Data.Time
 import OpcXmlDaClient (Error (..))
 import OpcXmlDaClient.Base.Prelude
 import OpcXmlDaClient.Protocol.Types

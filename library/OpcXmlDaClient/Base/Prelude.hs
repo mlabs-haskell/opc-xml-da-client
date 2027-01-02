@@ -42,11 +42,11 @@ import Data.HashMap.Strict as Exports (HashMap)
 import Data.Hashable as Exports (Hashable (hash, hashWithSalt))
 import Data.Hashable.Generic as Exports (genericHashWithSalt)
 import Data.Hashable.Lifted as Exports (liftHashWithSalt)
-import Data.Hashable.Time ()
+import Data.Time.Compat ()
 import Data.IORef as Exports
 import Data.Int as Exports
 import Data.Ix as Exports
-import Data.List as Exports hiding (all, and, any, concat, concatMap, elem, find, foldl, foldl', foldl1, foldr, foldr1, isSubsequenceOf, mapAccumL, mapAccumR, maximum, maximumBy, minimum, minimumBy, notElem, or, product, sortOn, sum, uncons)
+import Data.List as Exports hiding (all, and, any, concat, concatMap, elem, find, foldl, foldl', foldl1, foldr, foldr1, isSubsequenceOf, mapAccumL, mapAccumR, maximum, maximumBy, minimum, minimumBy, notElem, or, product, sortOn, sum, uncons, unzip)
 import Data.List.NonEmpty as Exports (NonEmpty (..))
 import Data.Map.Strict as Exports (Map)
 import Data.Maybe as Exports
@@ -93,7 +93,7 @@ import Text.ParserCombinators.ReadPrec as Exports (ReadPrec, readP_to_Prec, read
 import Text.Printf as Exports (hPrintf, printf)
 import Text.Read as Exports (Read (..), readEither, readMaybe)
 import Unsafe.Coerce as Exports
-import Prelude as Exports hiding (all, and, any, concat, concatMap, elem, fail, foldl, foldl1, foldr, foldr1, id, mapM, mapM_, maximum, minimum, notElem, or, product, sequence, sequence_, sum, (.))
+import Prelude as Exports hiding (all, and, any, concat, concatMap, elem, fail, foldl, foldl1, foldr, foldr1, id, mapM, mapM_, maximum, minimum, notElem, or, product, sequence, sequence_, sum, (.), unzip)
 
 {-# INLINE showText #-}
 {-# SPECIALIZE showText :: Text -> Text #-}

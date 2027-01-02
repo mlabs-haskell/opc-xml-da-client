@@ -12,8 +12,8 @@ GetStatusResponse:
 
 ReplyBase:
   product:
-    rcvTime: UTCTime
-    replyTime: UTCTime
+    rcvTime: DateTime
+    replyTime: DateTime
     clientRequestHandle: Maybe Text
     revisedLocaleId: Maybe Text
     serverState: ServerState
@@ -33,7 +33,7 @@ ServerStatus:
     vendorInfo: Maybe Text
     supportedLocaleIds: Vector Text
     supportedInterfaceVersions: Vector Text
-    startTime: UTCTime
+    startTime: DateTime
     productVersion: Maybe Text
 
 Read:
@@ -48,7 +48,7 @@ RequestOptions:
     returnItemTime: Bool
     returnItemPath: Bool
     returnItemName: Bool
-    requestDeadline: Maybe UTCTime
+    requestDeadline: Maybe DateTime
     clientRequestHandle: Maybe Text
     localeId: Maybe Text
 
@@ -87,7 +87,7 @@ ItemValue:
     itemPath: Maybe Text
     itemName: Maybe Text
     clientItemHandle: Maybe Text
-    timestamp: Maybe UTCTime
+    timestamp: Maybe DateTime
     resultId: Maybe QName
 
 OpcQuality:
@@ -194,7 +194,7 @@ SubscriptionPolledRefresh:
   product:
     options: Maybe RequestOptions
     serverSubHandles: Vector Text
-    holdTime: Maybe UTCTime
+    holdTime: Maybe DateTime
     waitTime: Int32
     returnAllItems: Bool
 
@@ -392,7 +392,7 @@ Value:
     unsignedShort: Word16
     unsignedByte: Word8
     base64Binary: ByteString
-    dateTime: UTCTime
+    dateTime: DateTime
     time: Time
     date: Date
     duration: Duration
@@ -409,7 +409,7 @@ Value:
     arrayOfDouble: Uv.Vector Double
     arrayOfBoolean: Uv.Vector Bool
     arrayOfString: Vector Text
-    arrayOfDateTime: Vector UTCTime
+    arrayOfDateTime: Vector DateTime
     arrayOfAnyType: Vector (Maybe Value)
     opcQuality: OpcQuality
     nonStandard:
@@ -419,8 +419,34 @@ Value:
 
 SoapFault:
   product:
+    # Top-level code.
+    # It is resolved as an XML Schema QName. Hence a custom code without a prefix belongs to the default namespace:
+    # E_NOSUBSCRIPTION is UnnamespacedQName "E_NOSUBSCRIPTION" only if there is no default namespace in scope,
+    # otherwise it is NamespacedQName with the URI of that namespace. The same applies to the subcodes.
     code: SoapFaultCode
+    # Text of the first one of the reasons or an empty text if there are none.
     reason: Text
+    # Codes refining the top-level one, starting from the outermost.
+    # A conformant SOAP 1.2 server reports the OPC error codes here.
+    # For SOAP 1.1 these are the dot-separated refinements of a standard code: "Authentication" in "Client.Authentication".
+    subcodes: Vector QName
+    # All reasons in the order of the document. SOAP 1.1 only has one.
+    reasons: Vector SoapFaultReason
+    # URI of the SOAP node, which has generated the fault. Not available in SOAP 1.1.
+    node: Maybe Text
+    # URI of the role, in which the node was operating. It is "faultactor" in SOAP 1.1.
+    role: Maybe Text
+    # The detail element itself: "Detail" in SOAP 1.2 and "detail" in SOAP 1.1.
+    # In SOAP 1.1 its absence means that the fault is not related to processing of the body of the request.
+    # Namespace prefixes, which are declared outside of the element, are not carried with it.
+    # This matters for the QNames in its text and attribute values.
+    detail: Maybe Xml.Element
+
+SoapFaultReason:
+  product:
+    # Value of the "xml:lang" attribute.
+    lang: Maybe Text
+    text: Text
 
 SoapFaultCode:
   sum:

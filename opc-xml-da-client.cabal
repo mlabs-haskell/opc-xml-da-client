@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name: opc-xml-da-client
-version: 0.1.2
+version: 0.1.2.1
 synopsis: OPC XML-DA Client
 description:
   An implementation of OPC XML-DA protocol for client applications. The specification for the protocol can be found [here](http://www.diit.unict.it/users/scava/dispense/II/OPCDataAccessXMLSpecification.pdf).
@@ -26,25 +26,28 @@ common shared-settings
     attoparsec >=0.13.2.5 && <0.15,
     attoparsec-data ^>=1.0.5.2,
     base >=4.14 && <5,
-    base64 ^>=0.4.2.3,
-    bytestring >=0.10 && <0.12,
-    containers ^>=0.6.2.1,
-    data-default ^>=0.7.1.1,
+    base64 >=1 && <1.1,
+    bytestring >=0.10 && <0.13,
+    containers >=0.6.2.1 && <0.8,
+    data-default >=0.7.1.1 && <0.9,
     domain ^>=0.1.1,
     domain-optics ^>=0.1.0.1,
-    hashable ^>=1.3,
-    hashable-time >=0.2 && <0.4,
+    hashable >=1.3 && <1.6,
+    time-compat ^>=1.9.8,
     http-client >=0.7.8 && <0.8,
+    http-types ^>=0.12.3,
     scientific ^>=0.3.6.2,
-    text >=1 && <2,
-    text-builder >=0.6.6.2 && <0.7,
+    text >=2 && <2.2,
+    text-builder >=1 && <1.1,
     time >=1.9.3 && <2,
-    transformers ^>=0.5,
+    transformers >=0.5 && <0.7,
     unordered-containers ^>=0.2.14,
-    vector ^>=0.12,
+    uuid ^>=1.3,
+    vector >=0.12 && <0.14,
     vector-instances ^>=3.4,
-    xml-conduit ^>=1.9.1.1,
-    xml-parser ^>=0.1.1,
+    xml-conduit >=1.9.1.1 && <1.11,
+    xml-parser >=0.1.1,
+    xml-types >=0.3 && <0.4,
 
 library
   import: shared-settings
@@ -83,9 +86,13 @@ test-suite test
     OpcXmlDaClient.Protocol.XmlConstruction
     OpcXmlDaClient.Protocol.XmlParsing
     OpcXmlDaClient.QuickCheckUtil.Gens
+    OpcXmlDaClient.TestSuites.HttpBinding
     OpcXmlDaClient.TestSuites.Mocking
     OpcXmlDaClient.TestSuites.Protocol
     OpcXmlDaClient.TestSuites.Protocol.Pcap
+    OpcXmlDaClient.TestSuites.SoapFault
+    OpcXmlDaClient.TestSuites.ValueParsing
+    OpcXmlDaClient.TestSuites.RequestEncoding
     OpcXmlDaClient.TestSuites.XmlSchemaValues
     OpcXmlDaClient.XmlBuilder
     OpcXmlDaClient.XmlBuilder.Identified
@@ -95,10 +102,13 @@ test-suite test
     OpcXmlDaClient.XmlSchemaValues.Util.TimeMath
   build-depends:
     binary ^>=0.8,
-    caerbannog ^>=1,
-    data-default ^>=0.7,
+    caerbannog >=1,
+    data-default >=0.7 && <0.9,
     QuickCheck >=2.8.1 && <3,
-    quickcheck-instances ^>=0.3.11,
+    quickcheck-instances >=0.3.11,
     tasty >=0.12 && <2,
     tasty-hunit ^>=0.10,
-    tasty-quickcheck ^>=0.10,
+    tasty-quickcheck >=0.10 && <0.12,
+    text-builder >=1 && <1.1,
+    wai ^>=3.2.3,
+    warp >=3.3.19 && <3.5,

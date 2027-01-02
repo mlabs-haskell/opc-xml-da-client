@@ -5,7 +5,8 @@ import Data.Time
 import qualified Data.Time.Calendar.OrdinalDate as Time
 import Data.Time.Clock.System
 import qualified Data.Time.LocalTime as Time
-import OpcXmlDaClient.Base.Prelude hiding (choose, optional)
+import OpcXmlDaClient.Base.Prelude hiding (optional)
+import OpcXmlDaClient.XmlSchemaValues.Types
 import Test.QuickCheck
 
 -- * General
@@ -54,6 +55,29 @@ utcTimeInRange min max =
 recentTime :: Gen UTCTime
 recentTime =
   utcTimeInRange (read "2020-01-01 00:00:00Z") (unsafePerformIO (getCurrentTime))
+
+-- |
+-- A time zone with an offset, which is not limited to whole hours.
+-- The range is the one that XML Schema allows.
+timeZoneInMinutes :: Gen TimeZone
+timeZoneInMinutes =
+  Time.minutesToTimeZone <$> choose (-840, 840)
+
+-- |
+-- Local time with a precision of up to a picosecond in the years,
+-- which the parser of @dateTime@ supports.
+localTime :: Gen LocalTime
+localTime = do
+  _year <- choose (0, 9999)
+  _dayOfYear <- if Time.isLeapYear _year then dayOfLeapYear else dayOfCommonYear
+  _hour <- choose (0, 23)
+  _minute <- choose (0, 59)
+  _second <- oneof [fromInteger <$> choose (0, 59), MkFixed <$> choose (0, 60 * 10 ^ (12 :: Int) - 1)]
+  return $ LocalTime (Time.fromOrdinalDate _year _dayOfYear) (TimeOfDay _hour _minute _second)
+
+dateTime :: Gen DateTime
+dateTime =
+  DateTime <$> localTime <*> maybeOf timeZoneInMinutes
 
 -- * Text
 
